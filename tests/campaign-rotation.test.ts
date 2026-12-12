@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {prepareCampaignPlan,weightedVariantCycle,campaignAllowance,senderIdsSchema} from '../src/lib/campaign-rotation';
+import {prepareCampaignPlan,prepareOutboxMessageUpdates,weightedVariantCycle,campaignAllowance,senderIdsSchema} from '../src/lib/campaign-rotation';
 const accounts=Array.from({length:1000},()=>({id:randomUUID()}));
 const leads=Array.from({length:10000},(_,index)=>({phone:`1555${String(index).padStart(7,'0')}`,name:`Lead ${index}`,variables:{company:`Company ${index}`}}));
 const variants=[{id:'A',weight:70,spintaxTemplate:'Hi {{first_name}} at {{company}}'},{id:'B',weight:30,spintaxTemplate:'Hello {{name}}'}];
@@ -36,4 +36,24 @@ test('rotation uses remaining capacity before queuing next-day allocations',()=>
  assert.equal(count(pool[0].id),1);assert.equal(count(pool[1].id),6);assert.equal(count(pool[2].id),5);
  const exhausted=prepareCampaignPlan(pool.map(account=>({...account,availableToday:0})),leads.slice(0,6),variants,'round_robin');
  assert(pool.every(account=>exhausted.filter(item=>item.inst.id===account.id).length===2));
+});
+test('prepareOutboxMessageUpdates preserves assigned accounts and validates variables',()=>{
+ const rows=[
+  {id:'r1',instanceId:accounts[0].id,lead:leads[0]},
+  {id:'r2',instanceId:accounts[1].id,lead:leads[1]},
+  {id:'r3',instanceId:accounts[0].id,lead:leads[2]},
+ ];
+ const updated=prepareOutboxMessageUpdates(rows,[accounts[0].id,accounts[1].id],[
+  {id:'V1',spintaxTemplate:'Updated {{first_name}} at {{company}}'},
+  {id:'V2',spintaxTemplate:'Second {{name}}'},
+ ],'round_robin');
+ assert.equal(updated.length,3);
+ assert.equal(updated[0].instanceId,accounts[0].id);
+ assert.equal(updated[1].instanceId,accounts[1].id);
+ assert.equal(updated[2].instanceId,accounts[0].id);
+ assert.equal(updated[0].variantId,'V1');
+ assert.equal(updated[1].variantId,'V2');
+ assert.equal(updated[2].variantId,'V2');
+ assert.equal((updated[0].payload as {text:string}).text,'Updated Lead at Company 0');
+ assert.throws(()=>prepareOutboxMessageUpdates(rows,[accounts[0].id,accounts[1].id],[{id:'BAD',spintaxTemplate:'Hi {{missing_col}}'}],'round_robin'));
 });

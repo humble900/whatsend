@@ -21,3 +21,9 @@ INBOX-*.md
 MESSAGING-*.md
 PERFORMANCE-*.md
 CAMPAIGN-ROTATION-AUDIT.md
+
+# Local research and screenshots contain private verification context.
+/*.jpg
+/*.jpeg
+/*.md
+/tests

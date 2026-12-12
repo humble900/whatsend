@@ -1,5 +1,6 @@
 "use client";
 import { authenticatedFetch } from "@/lib/authenticated-fetch";
+import { matchesPhoneSearch } from "@/lib/phone-search";
 
 import { useState, useCallback, useRef } from "react";
 import { useDropzone } from "react-dropzone";
@@ -476,7 +477,7 @@ export default function ContactUploader({ onContactsReady, connectedAccounts = [
                   <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
                   <input
                     type="text"
-                    placeholder="Search contacts..."
+                    placeholder="Search name or number..."
                     value={crmSearch}
                     onChange={e => setCrmSearch(e.target.value)}
                     className="w-full pl-9 pr-3 py-2.5 text-sm bg-background border border-border/50 rounded-xl focus:ring-2 focus:ring-primary outline-none"
@@ -493,7 +494,7 @@ export default function ContactUploader({ onContactsReady, connectedAccounts = [
                   </div>
                   <div className="max-h-64 overflow-y-auto divide-y divide-border/30">
                     {crmContacts
-                      .filter(c => (c.pushName || c.remoteJid || "").toLowerCase().includes(crmSearch.toLowerCase()))
+                      .filter(c => matchesPhoneSearch(crmSearch, { phone: c.remoteJid, names: [c.pushName] }))
                       .map(c => (
                         <label key={c.id} className={`flex items-center gap-3 px-4 py-3 cursor-pointer transition-colors ${selectedCrm.has(c.id) ? "bg-primary/5" : "hover:bg-secondary/30"}`}>
                           <input

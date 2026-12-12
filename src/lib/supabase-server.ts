@@ -9,7 +9,7 @@ export function getServiceSupabase() {
   if (!url || !key) throw new Error("Supabase server authentication is not configured.");
   serviceClient ||= createClient(url,key,{
     auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false},
-    global:{fetch:async(input,init)=>trustedServerRequest(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,init,10000,"Sign-in service timed out.")},
+    global:{fetch:async(input,init)=>trustedServerRequest(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url,init,15000,"Sign-in service timed out.")},
   });
   return serviceClient;
 }

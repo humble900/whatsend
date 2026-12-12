@@ -1,11 +1,12 @@
 "use client";
 import { authenticatedFetch } from "@/lib/authenticated-fetch";
+import { matchesPhoneSearch } from "@/lib/phone-search";
 
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { 
-  Plus, Smartphone, ShieldCheck, Zap, MoreVertical, Wifi, WifiOff, 
-  CheckCircle2, Loader2, X, Cloud, Phone, SlidersHorizontal, Activity, Settings, Trash2, Search, Filter, QrCode
+import {
+  Plus, Smartphone, ShieldCheck, Zap, MoreVertical, Wifi, WifiOff,
+  CheckCircle2, Loader2, X, Cloud, Phone, SlidersHorizontal, Activity, Settings, Trash2, Search, Filter, QrCode, RefreshCw, AlertTriangle
 } from "lucide-react";
 
 export default function InstancesPage() {
@@ -17,8 +18,8 @@ export default function InstancesPage() {
   const [loadingInstances, setLoadingInstances] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [filterStatus, setFilterStatus] = useState("all");
-  const [visibleLimit,setVisibleLimit]=useState(50);
-  useEffect(()=>setVisibleLimit(50),[searchQuery,filterStatus]);
+  const [visibleLimit, setVisibleLimit] = useState(50);
+  useEffect(() => setVisibleLimit(50), [searchQuery, filterStatus]);
 
   const providerStats = {
     whatsapp_web: instances.filter(i => i.status === "connected").length, // Simplification for now, all current instances are WA Web
@@ -35,14 +36,39 @@ export default function InstancesPage() {
   const [deleting, setDeleting] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<any | null>(null);
   const [editDailyLimit, setEditDailyLimit] = useState(25);
+  const [editWarmupEnabled, setEditWarmupEnabled] = useState(true);
+  const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
 
-  const fetchingInstances=useRef(false);
+  const checkInstanceHealth = async (instanceId: string) => {
+    setCheckingIds(prev => new Set(prev).add(instanceId));
+    try {
+      const res = await authenticatedFetch(`/api/instances/${instanceId}/status`);
+      const data = await res.json();
+      setInstances(prev => prev.map(i => i.id === instanceId ? {
+        ...i,
+        status: data.status ?? i.status,
+        statusReason: data.statusReason ?? null,
+        restrictedUntil: data.restrictedUntil ?? null,
+        phoneNumber: data.phoneNumber ?? i.phoneNumber,
+      } : i));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not verify WhatsApp health.");
+    } finally {
+      setCheckingIds(prev => {
+        const next = new Set(prev);
+        next.delete(instanceId);
+        return next;
+      });
+    }
+  };
+
+  const fetchingInstances = useRef(false);
   const fetchInstances = async () => {
-    if(fetchingInstances.current)return;
-    fetchingInstances.current=true;
+    if (fetchingInstances.current) return;
+    fetchingInstances.current = true;
     try {
       const res = await authenticatedFetch("/api/instances", {
-        headers: { }
+        headers: {}
       });
       const data = await res.json();
       if (data.instances) {
@@ -55,7 +81,7 @@ export default function InstancesPage() {
       setError(err instanceof Error ? err.message : "Could not load connections.");
     } finally {
       setLoadingInstances(false);
-      fetchingInstances.current=false;
+      fetchingInstances.current = false;
     }
   };
 
@@ -81,14 +107,14 @@ export default function InstancesPage() {
   // Poll Evolution API to detect connection success (works even without webhooks)
   const startPolling = (dbInstanceId: string) => {
     stopPolling();
-    
+
     pollingRef.current = setInterval(async () => {
       try {
         const res = await authenticatedFetch(`/api/instances/${dbInstanceId}/status`, {
-          headers: { }
+          headers: {}
         });
         const data = await res.json();
-        
+
         // Duplicate phone number blocked — show error and stop
         if (data.duplicateBlocked) {
           stopPolling();
@@ -129,9 +155,9 @@ export default function InstancesPage() {
     try {
       const res = await authenticatedFetch("/api/instances", {
         method: "POST",
-        headers: { 
+        headers: {
           "Content-Type": "application/json",
-          },
+        },
         body: JSON.stringify({
           instanceName: instanceLabel,
           phoneNumber: connectionMethod === "pairing" ? phoneNumber : undefined,
@@ -197,15 +223,15 @@ export default function InstancesPage() {
     try {
       const res = await authenticatedFetch("/api/instances", {
         method: "POST",
-        headers: { 
+        headers: {
           "Content-Type": "application/json",
-          },
+        },
         body: JSON.stringify({ instanceName: instance.name }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to reconnect");
-      if (data.connected) {setConnectModalOpen(false);await fetchInstances();return;}
-      
+      if (data.connected) { setConnectModalOpen(false); await fetchInstances(); return; }
+
       if (data.qrcodeBase64) {
         const hasPrefix = data.qrcodeBase64.startsWith("data:image");
         setQrcodeBase64(hasPrefix ? data.qrcodeBase64 : `data:image/png;base64,${data.qrcodeBase64}`);
@@ -213,7 +239,7 @@ export default function InstancesPage() {
         setError("No QR code received. Please try again.");
         return;
       }
-      
+
       // Use dbId from API response (or fallback to instance.id)
       const pollId = data.dbId || instance.id;
       setCurrentInstanceDbId(pollId);
@@ -229,9 +255,9 @@ export default function InstancesPage() {
     try {
       await authenticatedFetch(`/api/instances/${instanceId}`, {
         method: "PATCH",
-        headers: { 
+        headers: {
           "Content-Type": "application/json",
-          },
+        },
         body: JSON.stringify({ action: "logout" })
       });
       fetchInstances();
@@ -253,7 +279,7 @@ export default function InstancesPage() {
     try {
       await authenticatedFetch(`/api/instances/${deleteTarget.id}`, {
         method: "DELETE",
-        headers: { }
+        headers: {}
       });
     } catch (err) {
       console.error("Failed to delete instance", err);
@@ -264,20 +290,20 @@ export default function InstancesPage() {
   };
 
   const filteredInstances = instances.filter((inst) => {
-    const matchesSearch = inst.name.toLowerCase().includes(searchQuery.toLowerCase());
+    const matchesSearch = matchesPhoneSearch(searchQuery, { phone: inst.phoneNumber, names: [inst.name] });
     const matchesStatus = filterStatus === "all" || inst.status === filterStatus;
     return matchesSearch && matchesStatus;
   });
 
   return (
-    <motion.div 
+    <motion.div
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       className="space-y-8 max-w-5xl"
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          
+
           <p className="text-muted-foreground text-sm sm:text-lg">
             Connect and manage your WhatsApp devices and Cloud API endpoints.
           </p>
@@ -291,11 +317,11 @@ export default function InstancesPage() {
         </div>
 
         <div className="border border-border/50 rounded-xl overflow-hidden glass-panel divide-y divide-border/50">
-          
+
           {/* Integration 1: WhatsApp Web */}
           <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-secondary/20 transition-colors text-left">
             <div className="flex items-start gap-4">
-               <div className="p-3 bg-emerald-500/10 text-emerald-500 rounded-xl mt-0.5 shrink-0">
+              <div className="p-3 bg-emerald-500/10 text-emerald-500 rounded-xl mt-0.5 shrink-0">
                 <Smartphone className="w-6 h-6" />
               </div>
               <div className="space-y-1 max-w-xl text-left">
@@ -352,6 +378,15 @@ export default function InstancesPage() {
 
       {/* ── Section 1: Active Connections ── */}
       <div className="space-y-4 pt-4">
+        {instances.some(i => i.status === "banned" || i.status === "restricted") && (
+          <div className="p-4 rounded-xl border border-red-200 bg-red-50 text-red-900 text-sm flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold">WhatsApp ban or temporary restriction detected</p>
+              <p className="text-xs text-red-800 mt-0.5">Affected numbers are paused from campaign sending so queues do not trigger further penalties. Inspect details below or run Check Health.</p>
+            </div>
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <h2 className="text-sm font-bold text-muted-foreground uppercase tracking-wider">Active Workspace Connections</h2>
           <div className="flex items-center gap-2">
@@ -359,7 +394,7 @@ export default function InstancesPage() {
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
               <input
                 type="text"
-                placeholder="Search accounts..."
+                placeholder="Search account or number..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="pl-9 pr-4 py-1.5 bg-secondary/50 border border-border/50 rounded-lg text-sm focus:outline-none focus:border-primary transition-colors w-full sm:w-64"
@@ -373,6 +408,7 @@ export default function InstancesPage() {
               <option value="all">All Statuses</option>
               <option value="connected">Connected</option>
               <option value="banned">Banned</option>
+              <option value="restricted">Restricted</option>
               <option value="syncing">Syncing</option>
               <option value="disconnected">Disconnected</option>
             </select>
@@ -394,14 +430,14 @@ export default function InstancesPage() {
                 You haven't connected any WhatsApp accounts matching your criteria yet.
               </p>
               {searchQuery || filterStatus !== "all" ? (
-                <button 
+                <button
                   onClick={() => { setSearchQuery(""); setFilterStatus("all"); }}
                   className="px-4 py-2 bg-secondary text-foreground text-sm font-semibold rounded-lg border border-border hover:bg-secondary/80 transition-colors"
                 >
                   Clear Filters
                 </button>
               ) : (
-                <button 
+                <button
                   onClick={() => openConnect("whatsapp_web")}
                   className="px-4 py-2 bg-primary text-white text-sm font-semibold rounded-lg shadow-lg shadow-primary/25 hover:bg-primary/90 transition-colors"
                 >
@@ -411,7 +447,7 @@ export default function InstancesPage() {
             </div>
           ) : (
             <div className="divide-y divide-border/50">
-              {filteredInstances.slice(0,visibleLimit).map((instance, index) => (
+              {filteredInstances.slice(0, visibleLimit).map((instance, index) => (
                 <motion.div
                   key={instance.id}
                   initial={{ opacity: 0, y: 10 }}
@@ -420,34 +456,52 @@ export default function InstancesPage() {
                   className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-secondary/20 transition-colors"
                 >
                   <div className="flex items-start sm:items-center gap-4">
-                    <div className={`p-2.5 rounded-xl shrink-0 ${
-                      instance.status === "connected" ? "bg-emerald-500/10 text-emerald-500" :
+                    <div className={`p-2.5 rounded-xl shrink-0 ${instance.status === "connected" ? "bg-emerald-500/10 text-emerald-500" :
                       instance.status === "banned" ? "bg-red-500/10 text-red-500" :
-                      "bg-yellow-500/10 text-yellow-500"
-                    }`}>
+                        instance.status === "restricted" ? "bg-orange-500/10 text-orange-600" :
+                          "bg-yellow-500/10 text-yellow-500"
+                      }`}>
                       <Smartphone className="w-5 h-5" />
                     </div>
                     <div>
                       <div className="flex items-center gap-2 mb-0.5">
                         <span className="font-semibold text-sm">{instance.name}</span>
-                        <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full select-none ${
-                          instance.status === "connected" ? "bg-emerald-500/10 text-emerald-500" : 
-                          instance.status === "banned" ? "bg-red-500/10 text-red-500" : 
-                          "bg-yellow-500/10 text-yellow-500"
-                        }`}>
+                        <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full select-none ${instance.status === "connected" ? "bg-emerald-500/10 text-emerald-500" :
+                          instance.status === "banned" ? "bg-red-500/10 text-red-500" :
+                            instance.status === "restricted" ? "bg-orange-500/10 text-orange-600" :
+                              "bg-yellow-500/10 text-yellow-500"
+                          }`}>
                           {instance.status}
                         </span>
                       </div>
-                      <div className="text-xs text-muted-foreground flex items-center gap-2 font-mono">
+                      <div className="text-xs text-muted-foreground flex flex-wrap items-center gap-2 font-mono">
                         <Activity className="w-3.5 h-3.5 text-primary" />
-                        <span>{instance.messagesSentToday || 0} / {instance.dailyLimit || 25} sent today</span>
+                        <span>
+                          {instance.messagesSentToday || 0} / {instance.effectiveDailyLimit ?? instance.dailyLimit ?? 25} sent today
+                          {instance.warmupCap != null && instance.effectiveDailyLimit < instance.dailyLimit ? ` (warm-up Day ${instance.warmupDay})` : ""}
+                        </span>
+                        {instance.phoneNumber && <span className="text-muted-foreground/80">· +{instance.phoneNumber}</span>}
                       </div>
+                      {instance.status !== "connected" && instance.statusReason && (
+                        <p className={`text-xs mt-1 ${instance.status === "banned" ? "text-red-600 font-medium" : instance.status === "restricted" ? "text-orange-600 font-medium" : "text-amber-700"}`}>
+                          {instance.statusReason}
+                        </p>
+                      )}
                     </div>
                   </div>
-                  
+
                   <div className="flex items-center gap-2 self-end sm:self-auto">
-                    {instance.status !== "connected" && (
-                      <button 
+                    <button
+                      onClick={() => void checkInstanceHealth(instance.id)}
+                      disabled={checkingIds.has(instance.id)}
+                      title="Check WhatsApp ban/connection health"
+                      className="px-2.5 py-1.5 text-xs font-medium bg-secondary/70 text-foreground rounded-lg hover:bg-secondary transition-colors flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${checkingIds.has(instance.id) ? "animate-spin" : ""}`} />
+                      Check
+                    </button>
+                    {instance.status !== "connected" && instance.status !== "banned" && (
+                      <button
                         onClick={() => handleReconnect(instance)}
                         className="px-3 py-1.5 text-xs font-semibold bg-emerald-500/10 text-emerald-500 rounded-lg hover:bg-emerald-500/20 transition-colors"
                       >
@@ -455,22 +509,22 @@ export default function InstancesPage() {
                       </button>
                     )}
                     {instance.status === "connected" && (
-                      <button 
+                      <button
                         onClick={() => handleLogout(instance.id)}
                         className="px-3 py-1.5 text-xs font-semibold bg-yellow-500/10 text-yellow-500 rounded-lg hover:bg-yellow-500/20 transition-colors"
                       >
                         Disconnect
                       </button>
                     )}
-                    <button 
-                      onClick={() => { setSettingsTarget(instance); setEditDailyLimit(instance.dailyLimit || 25); }}
+                    <button
+                      onClick={() => { setSettingsTarget(instance); setEditDailyLimit(instance.dailyLimit || 25); setEditWarmupEnabled(instance.warmupEnabled !== false); }}
                       className="p-2 text-muted-foreground hover:bg-secondary/50 rounded-lg transition-colors" title="Settings"
                     >
                       <Settings className="w-4 h-4" />
                     </button>
-                    <button 
+                    <button
                       onClick={() => handleDelete(instance)}
-                      className="p-2 text-muted-foreground hover:bg-red-500/20 hover:text-red-500 rounded-lg transition-colors" 
+                      className="p-2 text-muted-foreground hover:bg-red-500/20 hover:text-red-500 rounded-lg transition-colors"
                       title="Delete"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -483,7 +537,7 @@ export default function InstancesPage() {
         </div>
       </div>
 
-      {filteredInstances.length>visibleLimit&&<div className="flex items-center justify-between text-sm"><span>Showing {visibleLimit} of {filteredInstances.length} accounts</span><button type="button" onClick={()=>setVisibleLimit(limit=>limit+50)} className="profile-button">Show more accounts</button></div>}
+      {filteredInstances.length > visibleLimit && <div className="flex items-center justify-between text-sm"><span>Showing {visibleLimit} of {filteredInstances.length} accounts</span><button type="button" onClick={() => setVisibleLimit(limit => limit + 50)} className="profile-button">Show more accounts</button></div>}
       {/* ── Connect Modal ── */}
       <AnimatePresence>
         {connectModalOpen && (
@@ -518,13 +572,13 @@ export default function InstancesPage() {
                 {selectedProvider === "whatsapp_web" ? (
                   <>
                     <div className="flex bg-secondary/50 p-1 rounded-xl">
-                      <button 
+                      <button
                         onClick={() => { setConnectionMethod("qr"); setGenerating(false); }}
                         className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all ${connectionMethod === "qr" ? "bg-background shadow text-foreground" : "text-muted-foreground hover:text-foreground"}`}
                       >
                         QR Code
                       </button>
-                      <button 
+                      <button
                         onClick={() => { setConnectionMethod("pairing"); setGenerating(false); }}
                         className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all ${connectionMethod === "pairing" ? "bg-background shadow text-foreground" : "text-muted-foreground hover:text-foreground"}`}
                       >
@@ -540,8 +594,8 @@ export default function InstancesPage() {
 
                     <div className="space-y-2">
                       <label className="text-xs font-semibold text-muted-foreground">Instance Label</label>
-                      <input 
-                        type="text" 
+                      <input
+                        type="text"
                         placeholder="e.g. Sales Team B"
                         value={instanceLabel}
                         onChange={(e) => setInstanceLabel(e.target.value)}
@@ -565,9 +619,9 @@ export default function InstancesPage() {
                             </li>
                             <li>Point your phone to this screen to capture the code</li>
                           </ol>
-                          
+
                           {!qrcodeBase64 && (
-                            <button 
+                            <button
                               onClick={handleCreateInstance}
                               disabled={generating || !instanceLabel}
                               className="bg-primary hover:bg-primary/90 disabled:opacity-50 text-white py-2 px-3 rounded-md text-xs font-medium inline-flex items-center justify-center transition-colors mt-4"
@@ -608,8 +662,8 @@ export default function InstancesPage() {
                           <label className="text-xs font-semibold text-muted-foreground">WhatsApp Phone Number</label>
                           <div className="relative">
                             <Phone className="w-4 h-4 absolute left-3 top-2.5 text-muted-foreground" />
-                            <input 
-                              type="tel" 
+                            <input
+                              type="tel"
                               placeholder="e.g. 2348012345678 or 447911123456"
                               value={phoneNumber}
                               onChange={(e) => setPhoneNumber(e.target.value)}
@@ -631,7 +685,7 @@ export default function InstancesPage() {
                             </p>
                           </div>
                         ) : (
-                          <button 
+                          <button
                             onClick={handleCreateInstance}
                             disabled={generating}
                             className="w-full bg-primary hover:bg-primary/90 disabled:opacity-50 text-white py-2.5 rounded-xl text-sm font-semibold flex items-center justify-center transition-colors mt-2"
@@ -699,8 +753,8 @@ export default function InstancesPage() {
                   </div>
                 </div>
                 <p className="text-sm text-gray-600 leading-relaxed">
-                  Are you sure you want to permanently delete <span className="font-semibold text-gray-900">"{deleteTarget.name}"</span>? 
-                  This will disconnect the WhatsApp session and remove all associated data from the platform.
+                  Are you sure you want to remove <span className="font-semibold text-gray-900">"{deleteTarget.name}"</span>?
+                  This disconnects the WhatsApp session and removes this number from active senders while keeping all contacts, inbox chats, and campaign analytics intact so you can continue campaigns with another number.
                 </p>
                 <div className="flex gap-3 pt-2">
                   <button
@@ -775,11 +829,29 @@ export default function InstancesPage() {
                   </div>
 
                   <div className="space-y-1">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <div>
+                        <span className="text-sm font-semibold text-gray-700 block">Smart Warm-Up Ramp</span>
+                        <span className="text-xs text-gray-400">Gradually caps daily volume during the first 13 days after connecting (20 → 35 → 60 → 100/day) to reduce ban risk.</span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={editWarmupEnabled}
+                        onChange={(e) => setEditWarmupEnabled(e.target.checked)}
+                        className="w-4 h-4 accent-primary shrink-0"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-1">
                     <label className="text-sm font-semibold text-gray-700">Status</label>
                     <div className="flex items-center gap-2">
-                      <div className={`w-2.5 h-2.5 rounded-full ${settingsTarget.status === 'connected' ? 'bg-emerald-500' : 'bg-red-400'}`} />
+                      <div className={`w-2.5 h-2.5 rounded-full ${settingsTarget.status === 'connected' ? 'bg-emerald-500' : settingsTarget.status === 'restricted' ? 'bg-orange-500' : 'bg-red-400'}`} />
                       <span className="text-sm text-gray-600 capitalize">{settingsTarget.status}</span>
                     </div>
+                    {settingsTarget.statusReason && (
+                      <p className="text-xs text-red-600 mt-1">{settingsTarget.statusReason}</p>
+                    )}
                   </div>
 
                   <div className="space-y-1">
@@ -801,9 +873,9 @@ export default function InstancesPage() {
                       await authenticatedFetch(`/api/instances/${settingsTarget.id}`, {
                         method: "PATCH",
                         headers: { "Content-Type": "application/json", },
-                        body: JSON.stringify({ action: "updateSettings", dailyLimit: editDailyLimit })
+                        body: JSON.stringify({ action: "updateSettings", dailyLimit: editDailyLimit, warmupEnabled: editWarmupEnabled })
                       });
-                      setInstances(prev => prev.map(i => i.id === settingsTarget.id ? { ...i, dailyLimit: editDailyLimit } : i));
+                      setInstances(prev => prev.map(i => i.id === settingsTarget.id ? { ...i, dailyLimit: editDailyLimit, warmupEnabled: editWarmupEnabled } : i));
                       setSettingsTarget(null);
                     } catch (err) {
                       console.error("Failed to update settings", err);

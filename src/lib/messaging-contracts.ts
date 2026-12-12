@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { groupJidSchema } from "./group-contracts";
 
 export const phoneSchema = z.string().transform(value => value.replace(/@s\.whatsapp\.net$/, "").replace(/[+()\s-]/g, "")).pipe(z.string().regex(/^\d{7,15}$/, "Enter a phone number with country code."));
 const shortText = z.string().trim().min(1).max(4096);
@@ -13,23 +14,35 @@ const actionButton = z.discriminatedUnion("type", [
   z.object({ type: z.literal("call"), displayText: shortText, phoneNumber: phoneSchema }),
 ]);
 
+const messageContext={replyTo:z.string().min(1).max(255).optional(),mentioned:z.array(z.string().regex(/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/)).max(100).optional()};
 export const outboundPayloadSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("text"), text: shortText }),
-  z.object({ type: z.literal("media"), mediatype: z.enum(["image", "video", "document"]), media: asset, caption: z.string().max(4096).optional(), fileName: z.string().max(255).optional(), mimetype: z.string().max(100).optional() }),
+  z.object({ type: z.literal("text"), text: shortText, ...messageContext }),
+  z.object({ type: z.literal("media"), mediatype: z.enum(["image", "video", "document"]), media: asset, caption: z.string().max(4096).optional(), fileName: z.string().max(255).optional(), mimetype: z.string().max(100).optional(), ...messageContext }),
   z.object({ type: z.literal("audio"), audio: asset, encoding: z.boolean().default(true) }),
   z.object({ type: z.literal("sticker"), sticker: asset }),
   z.object({ type: z.literal("poll"), name: shortText, values: z.array(z.string().trim().min(1).max(100)).min(2).max(10), selectableCount: z.number().int().min(1).max(10).default(1) }).refine(value => value.selectableCount <= value.values.length, "Selectable count exceeds poll options."),
   z.object({ type: z.literal("buttons"), title: shortText, description: z.string().max(4096).optional(), footer: z.string().max(80).optional(), buttons: z.union([z.array(replyButton).min(1).max(3), z.array(actionButton).min(1).max(10)]) }),
   z.object({ type: z.literal("list"), title: shortText, description: z.string().max(4096).optional(), footerText: z.string().max(80).default(""), buttonText: z.string().min(1).max(20), sections: z.array(z.object({ title: shortText, rows: z.array(z.object({ title: shortText, description: z.string().max(200).optional(), rowId: z.string().min(1).max(200) })).min(1).max(10) })).min(1).max(10) }),
   z.object({ type: z.literal("location"), name: shortText, address: shortText, latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }),
-  z.object({ type: z.literal("reaction"), key: z.object({ id: z.string().min(1).max(255), remoteJid: z.string().regex(/^\d+@s\.whatsapp\.net$/), fromMe: z.boolean() }), reaction: z.string().max(20) }),
+  z.object({ type: z.literal("reaction"), key: z.object({ id: z.string().min(1).max(255), remoteJid: z.union([z.string().regex(/^\d+@s\.whatsapp\.net$/),groupJidSchema]), fromMe: z.boolean(), participant:z.string().regex(/^\d+(?::\d+)?@(?:s\.whatsapp\.net|lid)$/).optional() }), reaction: z.string().max(20) }),
   z.object({ type: z.literal("contacts"), contact: z.array(z.object({ fullName: shortText, phoneNumber: phoneSchema, organization: z.string().max(255).optional(), email: z.email().optional(), url: z.url().optional() })).min(1).max(50) }),
 ]);
 export type OutboundPayload = z.infer<typeof outboundPayloadSchema>;
 
+export const messageDestinationSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("direct"), phone: phoneSchema }),
+  z.object({ kind: z.literal("group"), groupJid: groupJidSchema }),
+]);
+export function destinationJid(input: z.input<typeof messageDestinationSchema>) {
+  const target = messageDestinationSchema.parse(input);
+  return target.kind === "group" ? target.groupJid : `${target.phone}@s.whatsapp.net`;
+}
+
 export function evolutionMessageRequest(phone: string, payload: OutboundPayload) {
-  const number = phoneSchema.parse(phone);
+  const number = phone.endsWith("@g.us") ? groupJidSchema.parse(phone) : phoneSchema.parse(phone);
   const { type, ...content } = payload;
+  if("replyTo" in content) delete content.replyTo;
+  if("mentioned" in content&&!content.mentioned?.length)delete content.mentioned;
   const paths = { text: "sendText", media: "sendMedia", audio: "sendWhatsAppAudio", sticker: "sendSticker", poll: "sendPoll", buttons: "sendButtons", list: "sendList", location: "sendLocation", reaction: "sendReaction", contacts: "sendContact" };
   // Replies and already-scheduled campaign jobs never wait for typing/presence.
   return { path: paths[type], body: type === "reaction" ? content : { number, ...content, delay: 0, linkPreview: false } };
@@ -51,3 +64,7 @@ export function advanceReceipt(current: string, next: string) {
   if (next === "failed") return ["delivered", "read"].includes(current) ? current : next;
   return (ranks[next] ?? -1) >= (ranks[current] ?? -1) ? next : current;
 }
+
+export const historySyncDestinationSchema=z.union([
+ z.object({phone:phoneSchema}).strict(),z.object({groupJid:groupJidSchema}).strict(),
+]);

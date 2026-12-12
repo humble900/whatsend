@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, MessageSquare, Send, Settings, Smartphone, Users, X, LogOut, UserRound, ChevronDown } from "lucide-react";
+import { LayoutDashboard, MessageSquare, Send, Settings, Smartphone, Users, X, LogOut, UserRound, ChevronDown, Sparkles } from "lucide-react";
 import { useAccount } from "./AccountProvider";
 
 const destinations = [
   { name: "Overview", href: "/dashboard", icon: LayoutDashboard },
+  { name: "AI Agent", href: "/dashboard/agent", icon: Sparkles },
   { name: "Campaigns", href: "/dashboard/campaigns", icon: Send },
   { name: "Inbox", href: "/dashboard/inbox", icon: MessageSquare },
   { name: "Contacts", href: "/dashboard/contacts", icon: Users },

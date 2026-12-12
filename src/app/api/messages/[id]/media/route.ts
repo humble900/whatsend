@@ -15,7 +15,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     if (!message || !message.evolutionMessageId || !["media","image","video","document","audio","sticker"].includes(message.messageType)) return NextResponse.json({error:"Media message not found."},{status:404});
     const instance = await db.query.whatsappInstances.findFirst({where:and(eq(whatsappInstances.id,message.instanceId),eq(whatsappInstances.tenantId,tenantId))});
     if (!instance) return NextResponse.json({error:"Connection not found."},{status:404});
-    const media = await evolutionApi(instance.evolutionServerUrl, `/chat/getBase64FromMediaMessage/${encodeURIComponent(instance.evolutionInstanceId)}`, "POST", {message:{key:{id:message.evolutionMessageId,remoteJid:message.remoteJid,fromMe:message.isFromMe}},convertToMp4:false});
+    const sender=(message.payload as {sender?:{id?:string}}|null)?.sender;
+    const participant=message.remoteJid.endsWith('@g.us')&&typeof sender?.id==='string'&&/^\d+(?::\d+)?@(?:lid|s\.whatsapp\.net)$/.test(sender.id)?sender.id:undefined;
+    const media = await evolutionApi(instance.evolutionServerUrl, `/chat/getBase64FromMediaMessage/${encodeURIComponent(instance.evolutionInstanceId)}`, "POST", {message:{key:{id:message.evolutionMessageId,remoteJid:message.remoteJid,fromMe:message.isFromMe,...(participant?{participant}:{})}},convertToMp4:false});
     if (typeof media?.base64 !== "string" || !media.base64.length) return NextResponse.json({error:"WhatsApp could not retrieve this attachment."},{status:502});
     if (media.base64.length > 24*1024*1024) return NextResponse.json({error:"This attachment is too large to download here. Open it in WhatsApp."},{status:413});
     const file = Buffer.from(media.base64,"base64");

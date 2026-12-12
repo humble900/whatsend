@@ -24,3 +24,33 @@ export async function assertCampaignWorkerAvailable(requireRotation = false) {
   if(requireRotation&&workers.some(worker=>!worker.rotationReady))throw new Error('The campaign sending service needs an update before launch. Direct replies remain available.');
 }
 export async function enqueueOutbound(id: string) { return getCampaignQueue().add("dispatch-message", { outboundId: id }, { jobId: id }); }
+
+export const AGENT_TASK_QUEUE = "whatsapp-agent-tasks";
+let agentQueue: Queue | undefined;
+export function getAgentTaskQueue() {
+  connection ||= createQueueRedis();
+  agentQueue ||= new Queue(AGENT_TASK_QUEUE, {
+    connection,
+    defaultJobOptions: {
+      attempts: 3,
+      backoff: { type: "exponential", delay: 5000 },
+      removeOnComplete: { count: 1000 },
+      removeOnFail: { count: 1000 },
+    },
+  });
+  return agentQueue;
+}
+
+export async function enqueueAgentTask(taskId: string, delayMs = 0) {
+  try {
+    return await getAgentTaskQueue().add(
+      "execute-agent-task",
+      { taskId },
+      { jobId: taskId, delay: Math.max(0, delayMs) }
+    );
+  } catch (err) {
+    console.warn("Could not enqueue to Redis agent queue, saved in database:", err instanceof Error ? err.message : err);
+    return null;
+  }
+}
+

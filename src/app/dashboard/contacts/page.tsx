@@ -1,4 +1,5 @@
 "use client";
+import {contactListNames,csvCell,vcardText} from "@/lib/contact-lists";
 import { authenticatedFetch } from "@/lib/authenticated-fetch";
 
 import { useEffect, useState, useCallback, useRef } from "react";
@@ -46,8 +47,8 @@ function toVcf(contacts: Contact[]): string {
     return [
       "BEGIN:VCARD",
       "VERSION:3.0",
-      `FN:${name}`,
-      `N:${name.split(" ").pop()};${name.split(" ")[0]};;;`,
+      `FN:${vcardText(name)}`,
+      `N:${vcardText(name.split(" ").pop()||"")};${vcardText(name.split(" ")[0])};;;`,
       `TEL;TYPE=CELL,VOICE:+${phone}`,
       `END:VCARD`,
     ].join("\r\n");
@@ -58,7 +59,7 @@ function toCsv(contacts: Contact[]): string {
   const header = "Phone,Name,List,Status,WA Verified,Added\n";
   const rows = contacts.map(c => {
     const phone = c.remoteJid.replace("@s.whatsapp.net", "");
-    return `+${phone},"${c.pushName || ""}","${c.metadata?._listName || ""}","${c.isBlacklisted ? "Opted Out" : "Active"}","${c.waStatus || "unchecked"}","${c.createdAt}"`;
+    return [`+${phone}`,c.pushName||"",contactListNames(c.metadata).join("; "),c.isBlacklisted?"Opted Out":"Active",c.waStatus||"unchecked",c.createdAt].map(csvCell).join(",");
   });
   return header + rows.join("\n");
 }
@@ -445,7 +446,7 @@ export default function ContactsPage() {
                 )}
                 <div className="relative flex-1 min-w-[180px] sm:ml-auto">
                   <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-300" />
-                  <input type="text" placeholder="Search…" value={search} onChange={e => setSearch(e.target.value)}
+                  <input type="text" placeholder="Search name or number…" value={search} onChange={e => setSearch(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 text-sm bg-gray-50 border border-gray-200 rounded-lg focus:ring-2 focus:ring-green-500 outline-none" />
                 </div>
               </div>
@@ -456,7 +457,7 @@ export default function ContactsPage() {
                 {loading ? <p className="app-card-empty" role="status">Loading contacts…</p> : !pageContacts.length ? <p className="app-card-empty">No contacts found.</p> : pageContacts.map(contact => <article key={contact.id} className="app-contact-card">
                   <label><input type="checkbox" checked={selected.has(contact.id)} onChange={() => toggleRow(contact.id)} aria-label={`Select ${contact.pushName || contact.remoteJid}`} /><span><strong>{contact.pushName || "Unnamed contact"}</strong><small>+{contact.remoteJid.replace("@s.whatsapp.net", "")}</small></span></label>
                   <div><span>{contact.isBlacklisted ? "Opted out" : "Active"}</span><span>{contact.waStatus === "verified" ? "On WhatsApp" : contact.waStatus === "invalid" ? "Not on WhatsApp" : "Not verified"}</span></div>
-                  {contact.metadata?._listName && <button onClick={() => setActiveList(contact.metadata!._listName)}>List: {contact.metadata._listName}</button>}
+                  {contactListNames(contact.metadata).map(name=><button key={name} onClick={()=>setActiveList(name)}>List: {name}</button>)}
                 </article>)}
               </div>
               {/* Desktop table */}
@@ -488,7 +489,7 @@ export default function ContactsPage() {
                     ) : (
                       pageContacts.map(c => {
                         const phone = c.remoteJid.replace("@s.whatsapp.net", "");
-                        const listName = c.metadata?._listName;
+                        const listName = activeList||contactListNames(c.metadata)[0];
                         const isChecked = selected.has(c.id);
                         return (
                           <tr key={c.id}

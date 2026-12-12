@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { requireAuthAndTenant } from "@/lib/auth";
 import { db } from "@/db";
 import { contacts, whatsappInstances } from "@/db/schema";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { phoneSchema } from '@/lib/messaging-contracts';
 import { normalizeImportPhone } from '@/lib/phone-normalization';
@@ -25,14 +25,14 @@ export async function POST(req: Request) {
 
     const body = await req.json();
     const parsed = importSchema.safeParse(body);
-    
+
     if (!parsed.success) {
-      return NextResponse.json({ 
+      return NextResponse.json({
         error: "Invalid CSV format or empty file. Please ensure there's a valid 'phone' column.",
         details: parsed.error.format()
       }, { status: 400 });
     }
-    
+
     const { contacts: incomingContacts, listName } = parsed.data;
     const newContacts = [...new Map(incomingContacts.map(contact => [contact.phone, contact])).values()];
 
@@ -40,30 +40,24 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "No valid contacts found. Please make sure your file has a 'phone' column with valid numbers." }, { status: 400 });
     }
 
-    // We need an instance ID to associate these CRM contacts with.
-    let firstInstance = await db.query.whatsappInstances.findFirst({
-      where: eq(whatsappInstances.tenantId, tenantId)
+    const firstInstance = await db.query.whatsappInstances.findFirst({
+      where: and(eq(whatsappInstances.tenantId, tenantId), isNull(whatsappInstances.archivedAt)),
+      columns: { id: true },
     });
 
-    if (!firstInstance) {
-      return NextResponse.json({ error: "You must connect at least one WhatsApp instance before importing contacts." }, { status: 400 });
-    }
-
-    // We chunk the inserts to avoid postgres parameter limits (65535) if someone uploads 10k contacts.
-    // Each row has ~4 fields, so safe chunk size is ~2000.
     const CHUNK_SIZE = 2000;
     let imported = 0;
 
     for (let i = 0; i < newContacts.length; i += CHUNK_SIZE) {
       const chunk = newContacts.slice(i, i + CHUNK_SIZE);
-      
+
       const values = chunk.map(c => ({
         tenantId,
-        instanceId: firstInstance.id,
+        instanceId: firstInstance?.id ?? null,
         remoteJid: `${c.phone}@s.whatsapp.net`,
         pushName: c.pushName || null,
         metadata: { ...contactVariables(c.variables), _listName: listName || "Imported List", _importedAt: new Date().toISOString() },
-        isSaved: true, // Imported contacts are explicitly saved CRM data
+        isSaved: true,
       }));
 
       await db.insert(contacts).values(values).onConflictDoUpdate({
@@ -72,7 +66,7 @@ export async function POST(req: Request) {
           isSaved: true,
           pushName: sql`coalesce(excluded.push_name, ${contacts.pushName})`,
           metadata: sql`coalesce(${contacts.metadata}, '{}'::jsonb) || excluded.metadata`,
-        }
+        },
       });
       imported += chunk.length;
     }

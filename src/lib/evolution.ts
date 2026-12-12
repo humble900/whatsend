@@ -1,19 +1,20 @@
 import { evolutionRequest } from "./evolution-request";
 import { db } from "../db";
 import { whatsappInstances } from "../db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, isNull } from "drizzle-orm";
 import { createHash, randomBytes } from "node:crypto";
 import { evolutionMessageRequest, outboundPayloadSchema, phoneSchema, type OutboundPayload } from "./messaging-contracts";
+import { getAndAssignProxy } from "./proxy";
 
 export class EvolutionError extends Error {
   constructor(message: string, public upstreamStatus = 502, public uncertain = false) { super(message); }
 }
-export async function evolutionApi(server: string, path: string, method = "GET", body?: unknown) {
+export async function evolutionApi(server: string, path: string, method = "GET", body?: unknown, timeoutMs = 20000) {
   const key = process.env.EVOLUTION_GLOBAL_API_KEY;
   if (!key) throw new EvolutionError("WhatsApp provider is not configured.", 503);
   let response: Response;
-  try { response = await evolutionRequest(`${server.replace(/\/$/, "")}${path}`, { method, headers: { apikey: key, "Content-Type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); }
-  catch (cause) { throw new EvolutionError(cause instanceof Error ? cause.message : "WhatsApp provider is unavailable.", 503, method === "POST" && path.startsWith("/message/")); }
+  try { response = await evolutionRequest(`${server.replace(/\/$/, "")}${path}`, { method, headers: { apikey: key, "Content-Type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, timeoutMs); }
+  catch (cause) { const sending=method === "POST" && path.startsWith("/message/"); throw new EvolutionError(sending&&cause instanceof Error?cause.message:"WhatsApp provider is unavailable or took too long to respond. Please try again.", 503, sending); }
   const data = await response.json().catch(() => null);
   if (!response.ok) {
     const detail = data?.response?.message || data?.message;
@@ -38,14 +39,14 @@ export function webhookConfiguration(appUrl: string, secret: string) {
   const url = new URL(appUrl);
   if (url.protocol !== "https:" || /^(localhost|127\.|.*\.internal$)/i.test(url.hostname)) throw new EvolutionError("Inbound messages require the public HTTPS application URL.", 503);
   if (!secret) throw new EvolutionError("Webhook authentication is not configured.", 503);
-  return { webhook: { enabled: true, url: `${appUrl.replace(/\/$/, "")}/api/webhook/evolution`, byEvents: false, base64: false, headers: { "x-whatsend-webhook-secret": secret }, events: ["QRCODE_UPDATED", "CONNECTION_UPDATE", "MESSAGES_UPSERT", "MESSAGES_UPDATE", "SEND_MESSAGE", "CONTACTS_UPSERT", "CONTACTS_UPDATE"] } };
+  return { webhook: { enabled: true, url: `${appUrl.replace(/\/$/, "")}/api/webhook/evolution`, byEvents: false, base64: false, headers: { "x-whatsend-webhook-secret": secret }, events: ["QRCODE_UPDATED", "CONNECTION_UPDATE", "LOGOUT_INSTANCE", "MESSAGES_UPSERT", "MESSAGES_UPDATE", "MESSAGES_EDITED", "SEND_MESSAGE_UPDATE", "SEND_MESSAGE", "CONTACTS_UPSERT", "CONTACTS_UPDATE"] } };
 }
 export async function configureEvolutionWebhook(server: string, id: string) {
   const body = webhookConfiguration(process.env.APP_PUBLIC_URL || process.env.NEXT_PUBLIC_APP_URL || "", process.env.EVOLUTION_WEBHOOK_SECRET || "");
   return evolutionApi(server, `/webhook/set/${encodeURIComponent(id)}`, "POST", body);
 }
 export async function createEvolutionInstance(tenantId: string, name: string, phoneNumber?: string) {
-  const existing = await db.query.whatsappInstances.findFirst({ where: and(eq(whatsappInstances.tenantId, tenantId), eq(whatsappInstances.name, name)) });
+  const existing = await db.query.whatsappInstances.findFirst({ where: and(eq(whatsappInstances.tenantId, tenantId), eq(whatsappInstances.name, name), isNull(whatsappInstances.archivedAt)) });
   if (existing) {
     const state = await getEvolutionState(existing.evolutionServerUrl, existing.evolutionInstanceId);
     await configureEvolutionWebhook(existing.evolutionServerUrl, existing.evolutionInstanceId);
@@ -59,8 +60,21 @@ export async function createEvolutionInstance(tenantId: string, name: string, ph
   const id = `${createHash("sha256").update(tenantId).digest("hex").slice(0, 8)}_${name.replace(/[^a-zA-Z0-9]/g, "").toLowerCase().slice(0, 20)}_${randomBytes(3).toString("hex")}`;
   // Validate webhook requirements before creating a remote instance.
   webhookConfiguration(process.env.APP_PUBLIC_URL || process.env.NEXT_PUBLIC_APP_URL || "", process.env.EVOLUTION_WEBHOOK_SECRET || "");
-  const data = await evolutionApi(server, "/instance/create", "POST", { instanceName: id, integration: "WHATSAPP-BAILEYS", qrcode: !phoneNumber, ...(phoneNumber ? { number: phoneSchema.parse(phoneNumber) } : {}) });
-  const [saved] = await db.insert(whatsappInstances).values({ tenantId, name, evolutionInstanceId: id, evolutionServerUrl: server, status: "disconnected", dailyLimit: 50 }).returning();
+  const proxy = await getAndAssignProxy(tenantId);
+  const data = await evolutionApi(server, "/instance/create", "POST", {
+    instanceName: id,
+    integration: "WHATSAPP-BAILEYS",
+    qrcode: !phoneNumber,
+    ...(phoneNumber ? { number: phoneSchema.parse(phoneNumber) } : {}),
+    ...(proxy ? {
+      proxyHost: proxy.host,
+      proxyPort: String(proxy.port),
+      proxyProtocol: proxy.protocol,
+      ...(proxy.username ? { proxyUsername: proxy.username } : {}),
+      ...(proxy.password ? { proxyPassword: proxy.password } : {}),
+    } : {}),
+  });
+  const [saved] = await db.insert(whatsappInstances).values({ tenantId, name, evolutionInstanceId: id, evolutionServerUrl: server, proxyId: proxy?.id ?? null, status: "disconnected", dailyLimit: 50, warmupEnabled: true }).returning();
   await configureEvolutionWebhook(server, id);
   return { dbId: saved.id, evolutionInstanceId: id, connected: false, qrcode: data?.qrcode?.base64 || data?.base64, pairingCode: data?.qrcode?.pairingCode || data?.pairingCode };
 }
@@ -69,12 +83,13 @@ export async function connectEvolutionInstance(id: string) {
   const data = await evolutionApi(inst.evolutionServerUrl, `/instance/connect/${encodeURIComponent(id)}`);
   return data?.base64 || data?.qrcode?.base64;
 }
-export async function sendEvolutionPayload(id: string, phone: string, input: OutboundPayload) {
+export async function sendEvolutionPayload(id: string, phone: string, input: OutboundPayload, quoted?: {key:{id:string;remoteJid:string;fromMe:boolean;participant?:string};message:{conversation:string}}, options?: { delayMs?: number }) {
   const inst = await getEvolutionInstance(id);
-  if (inst.status !== "connected") throw new EvolutionError("Connect your WhatsApp number before sending.", 409);
+  if (inst.status !== "connected") throw new EvolutionError(inst.statusReason || "Connect your WhatsApp number before sending.", 409);
   const payload = outboundPayloadSchema.parse(input);
   const { path, body } = evolutionMessageRequest(phone, payload);
-  const result = await evolutionApi(inst.evolutionServerUrl, `/message/${path}/${encodeURIComponent(id)}`, "POST", body);
+  const finalBody = options?.delayMs && options.delayMs > 0 && "delay" in body ? { ...body, delay: Math.round(options.delayMs) } : body;
+  const result = await evolutionApi(inst.evolutionServerUrl, `/message/${path}/${encodeURIComponent(id)}`, "POST", quoted ? {...finalBody,quoted} : finalBody);
   if (!result?.key?.id) throw new EvolutionError("Provider did not acknowledge this message. Check history before retrying.", 502, true);
   return result;
 }
@@ -107,3 +122,19 @@ export async function sendEvolutionReaction(id: string, key: { id: string; remot
 export async function fetchContactProfile(id: string, phone: string) { const inst = await getEvolutionInstance(id); return evolutionApi(inst.evolutionServerUrl, `/chat/fetchProfile/${encodeURIComponent(id)}`, "POST", { number: phoneSchema.parse(phone) }); }
 export async function findEvolutionChats(id: string) { const inst = await getEvolutionInstance(id); const data = await evolutionApi(inst.evolutionServerUrl, `/chat/findChats/${encodeURIComponent(id)}`, "POST", {}); if (!Array.isArray(data)) throw new EvolutionError("Provider returned invalid conversations."); return data; }
 export async function findEvolutionMessages(id: string, remoteJid: string, limit = 30) { const inst = await getEvolutionInstance(id); const data = await evolutionApi(inst.evolutionServerUrl, `/chat/findMessages/${encodeURIComponent(id)}`, "POST", { where: { key: { remoteJid } }, page: 1, offset: Math.min(100, limit) }); if (!Array.isArray(data?.messages?.records)) throw new EvolutionError("Provider returned invalid message history."); return data.messages.records; }
+export async function getEvolutionMediaBase64(server: string, id: string, messageKey: unknown, messageObj?: unknown): Promise<string | null> {
+  try {
+    const data = await evolutionApi(server, `/chat/getBase64FromMediaMessage/${encodeURIComponent(id)}`, "POST", {
+      message: {
+        key: messageKey,
+        ...(messageObj ? { message: messageObj } : {})
+      },
+      convertToMp4: false
+    });
+    return data?.base64 || null;
+  } catch (error) {
+    console.error("Failed to fetch media base64 from Evolution API:", error);
+    return null;
+  }
+}
+

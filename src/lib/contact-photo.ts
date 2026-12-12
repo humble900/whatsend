@@ -14,7 +14,7 @@ export async function saveContactPhoto(tenantId:string,instanceId:string,remoteJ
 export async function getContactPhoto(tenantId:string,instanceId:string,jid:string,refresh=false) {
  const instance=await db.query.whatsappInstances.findFirst({where:and(eq(whatsappInstances.id,instanceId),eq(whatsappInstances.tenantId,tenantId))});
  if(!instance)return null;
- const [known]=await db.execute(sql`select exists(select 1 from messages where tenant_id=${tenantId} and instance_id=${instanceId} and remote_jid=${jid}) or exists(select 1 from outbound_messages where tenant_id=${tenantId} and instance_id=${instanceId} and remote_jid=${jid}) or exists(select 1 from contacts where tenant_id=${tenantId} and instance_id=${instanceId} and remote_jid=${jid}) as known`);
+ const [known]=await db.execute(sql`select exists(select 1 from messages where tenant_id=${tenantId} and instance_id=${instanceId} and remote_jid=${jid}) or exists(select 1 from outbound_messages where tenant_id=${tenantId} and instance_id=${instanceId} and remote_jid=${jid}) or exists(select 1 from contacts where tenant_id=${tenantId} and instance_id=${instanceId} and remote_jid=${jid}) or exists(select 1 from whatsapp_groups where tenant_id=${tenantId} and instance_id=${instanceId} and remote_jid=${jid}) as known`);
  if(!known?.known)return null;
  const cached=await db.query.contactPhotos.findFirst({where:and(eq(contactPhotos.tenantId,tenantId),eq(contactPhotos.instanceId,instanceId),eq(contactPhotos.remoteJid,jid))});
  if(cached&&cached.expiresAt.getTime()>Date.now()&&(!refresh||Date.now()-cached.checkedAt.getTime()<60000))return{url:cached.url,expiresAt:cached.expiresAt.toISOString()};

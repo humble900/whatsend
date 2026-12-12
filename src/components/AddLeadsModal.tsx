@@ -1,4 +1,5 @@
 "use client";
+import {contactListNames} from "@/lib/contact-lists";
 import { authenticatedFetch } from "@/lib/authenticated-fetch";
 
 import { useState, useRef, useCallback, useEffect } from "react";
@@ -11,6 +12,7 @@ import {
 import Papa from "papaparse";
 import {normalizeImportPhone as smartNormalize} from "@/lib/phone-normalization";
 import {contactVariables} from '@/lib/campaign-personalization';
+import { matchesPhoneSearch } from "@/lib/phone-search";
 
 // ─── Official Google G SVG logo ───────────────────────────────────────────────
 const GoogleIcon = () => (
@@ -187,7 +189,7 @@ export default function AddLeadsModal({ onClose, onAdd, mode = "leads", title }:
       const res = await authenticatedFetch("/api/contacts?"+new URLSearchParams({list:list.name}), { headers: { } });
       const data = await res.json();
       const filtered: ImportedContact[] = (data.contacts || [])
-        .filter((c: any) => c.metadata?._listName === list.name)
+        .filter((c: any) => contactListNames(c.metadata).includes(list.name))
         .map((c: any) => ({
           phone: c.remoteJid.replace("@s.whatsapp.net", ""),
           name: c.pushName || undefined,
@@ -370,11 +372,7 @@ export default function AddLeadsModal({ onClose, onAdd, mode = "leads", title }:
   })();
 
   // CRM filtered
-  const filteredCrm = crmContacts.filter(c => {
-    if (!crmSearch) return true;
-    const q = crmSearch.toLowerCase();
-    return c.remoteJid.includes(q) || (c.pushName || "").toLowerCase().includes(q);
-  });
+  const filteredCrm = crmContacts.filter(c => matchesPhoneSearch(crmSearch, { phone: c.remoteJid, names: [c.pushName] }));
 
   // Sample CSV download
   const downloadSample = () => {

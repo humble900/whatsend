@@ -7,7 +7,7 @@ export async function dashboardSummary(tenantId:string,now=new Date(),database:P
   database.execute(sql`with instance_stats as (
     select count(*)::int as total_instances,count(*) filter(where status='connected')::int as active_instances,
       coalesce(sum(daily_limit),0) as daily_capacity
-    from whatsapp_instances where tenant_id=${tenantId}
+    from whatsapp_instances where tenant_id=${tenantId} and archived_at is null
   ), campaign_stats as (
     select count(*) filter(where status='running')::int as running_campaigns
     from campaigns where tenant_id=${tenantId}

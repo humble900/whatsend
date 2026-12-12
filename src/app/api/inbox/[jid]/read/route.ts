@@ -40,7 +40,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ jid: st
     // Usually marking the latest message marks all previous ones read on WhatsApp.
 
     
-    if (latestUnread.evolutionMessageId) {
+    if (latestUnread.evolutionMessageId && !jid.endsWith("@g.us")) {
       await markEvolutionMessageAsRead(instance.evolutionInstanceId, jid, latestUnread.evolutionMessageId);
     }
 

@@ -1,4 +1,4 @@
-import { pgTable, serial, text, timestamp, varchar, integer, boolean, uuid, index, uniqueIndex, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, timestamp, varchar, integer, boolean, uuid, index, uniqueIndex, jsonb, foreignKey, primaryKey } from "drizzle-orm/pg-core";
 
 // 1. Tenants (SaaS Companies)
 export const tenants = pgTable("tenants", {
@@ -47,13 +47,42 @@ export const whatsappInstances = pgTable("whatsapp_instances", {
   evolutionServerUrl: varchar("evolution_server_url", { length: 255 }).notNull(),
   phoneNumber: varchar("phone_number", { length: 50 }), // WhatsApp JID number (e.g. "2349064745087"), set when connected
   status: varchar("status", { length: 50 }).default("disconnected").notNull(),
+  statusReason: text("status_reason"),
+  statusUpdatedAt: timestamp("status_updated_at"),
+  restrictedUntil: timestamp("restricted_until"),
+  connectedAt: timestamp("connected_at"),
+  warmupEnabled: boolean("warmup_enabled").default(true).notNull(),
+  archivedAt: timestamp("archived_at"),
+  archivedReason: text("archived_reason"),
   dailyLimit: integer("daily_limit").default(50).notNull(),
   messagesSentToday: integer("messages_sent_today").default(0).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
   index("idx_wa_instances_tenant").on(table.tenantId),
+  uniqueIndex("wa_instances_id_tenant").on(table.id,table.tenantId),
   index("idx_wa_instances_status").on(table.status)
 ]);
+
+export const whatsappGroups = pgTable("whatsapp_groups", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
+  instanceId: uuid("instance_id").references(() => whatsappInstances.id, { onDelete: "cascade" }).notNull(),
+  remoteJid: varchar("remote_jid", { length: 50 }).notNull(),
+  name: varchar("name", { length: 255 }).notNull(),
+  announcementOnly: boolean("announcement_only").notNull().default(false),
+  memberCount: integer("member_count"),
+  members: jsonb("members").notNull().default([]),
+  discoveryId: uuid("discovery_id"),
+  syncedAt: timestamp("synced_at").notNull().defaultNow(),
+}, table => [uniqueIndex("whatsapp_groups_account_jid").on(table.tenantId, table.instanceId, table.remoteJid),index("whatsapp_groups_directory").on(table.tenantId,table.instanceId,table.discoveryId,table.name,table.remoteJid),foreignKey({columns:[table.instanceId,table.tenantId],foreignColumns:[whatsappInstances.id,whatsappInstances.tenantId],name:"whatsapp_groups_account_tenant_fk"}).onDelete("cascade")]);
+
+export const whatsappGroupSync = pgTable("whatsapp_group_sync", {
+  tenantId: uuid("tenant_id").references(()=>tenants.id,{onDelete:"cascade"}).notNull(),
+  instanceId: uuid("instance_id").notNull(),
+  discoveryId: uuid("discovery_id").notNull(),
+  syncedAt: timestamp("synced_at").notNull().defaultNow(),
+  groupCount: integer("group_count").notNull(),
+}, table=>[primaryKey({columns:[table.tenantId,table.instanceId]}),foreignKey({columns:[table.instanceId,table.tenantId],foreignColumns:[whatsappInstances.id,whatsappInstances.tenantId]}).onDelete("cascade")]);
 
 // 5. Campaigns (Bulk Outreach)
 export const campaigns = pgTable("campaigns", {
@@ -110,7 +139,7 @@ export const blacklist = pgTable("blacklist", {
 export const messages = pgTable("messages", {
   id: uuid("id").primaryKey().defaultRandom(),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
-  instanceId: uuid("instance_id").references(() => whatsappInstances.id, { onDelete: "cascade" }).notNull(),
+  instanceId: uuid("instance_id").references(() => whatsappInstances.id, { onDelete: "restrict" }).notNull(),
   remoteJid: varchar("remote_jid", { length: 50 }).notNull(), // The contact's phone number
   isFromMe: boolean("is_from_me").notNull(),
   messageText: text("message_text"),
@@ -129,11 +158,12 @@ export const messages = pgTable("messages", {
 export const contacts = pgTable("contacts", {
   id: uuid("id").primaryKey().defaultRandom(),
   tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
-  instanceId: uuid("instance_id").references(() => whatsappInstances.id, { onDelete: "cascade" }).notNull(),
+  instanceId: uuid("instance_id").references(() => whatsappInstances.id, { onDelete: "set null" }),
   remoteJid: varchar("remote_jid", { length: 50 }).notNull(),
   pushName: varchar("push_name", { length: 255 }), // WhatsApp profile name
   profilePicUrl: text("profile_pic_url"),
   isSaved: boolean("is_saved").default(false), // Imported into the workspace address book.
+  aiPausedUntil: timestamp("ai_paused_until", { withTimezone: true }), // Human handover pause window
   metadata: jsonb("metadata"), // Dynamic data from CSVs (name, company, etc)
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (table) => [
@@ -147,7 +177,7 @@ export const campaignLeads = pgTable("campaign_leads", {
 }, table => [uniqueIndex("campaign_leads_campaign_phone").on(table.campaignId, table.phone)]);
 export const outboundMessages = pgTable("outbound_messages", {
   id: uuid("id").primaryKey().defaultRandom(), tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
-  instanceId: uuid("instance_id").references(() => whatsappInstances.id, { onDelete: "cascade" }).notNull(),
+  instanceId: uuid("instance_id").references(() => whatsappInstances.id, { onDelete: "restrict" }).notNull(),
   campaignId: uuid("campaign_id").references(() => campaigns.id, { onDelete: "cascade" }),
   campaignSequence: integer('campaign_sequence'),
   requestKey: varchar("request_key", { length: 255 }).notNull(), requestHash: varchar("request_hash", { length: 64 }).notNull(),
@@ -158,7 +188,7 @@ export const outboundMessages = pgTable("outbound_messages", {
 }, table => [uniqueIndex("outbound_tenant_request").on(table.tenantId, table.requestKey)]);
 export const messageReceipts = pgTable("message_receipts", {
   id: uuid("id").primaryKey().defaultRandom(), tenantId: uuid("tenant_id").references(() => tenants.id, { onDelete: "cascade" }).notNull(),
-  instanceId: uuid("instance_id").references(() => whatsappInstances.id, { onDelete: "cascade" }).notNull(),
+  instanceId: uuid("instance_id").references(() => whatsappInstances.id, { onDelete: "restrict" }).notNull(),
   evolutionMessageId: varchar("evolution_message_id", { length: 255 }).notNull(), status: varchar("status", { length: 30 }).notNull(), updatedAt: timestamp("updated_at").defaultNow().notNull(),
 }, table => [uniqueIndex("receipts_tenant_instance_message").on(table.tenantId, table.instanceId, table.evolutionMessageId)]);
 export const campaignWorkerHealth = pgTable("campaign_worker_health", {
@@ -177,3 +207,6 @@ export const contactPhotos = pgTable("contact_photos", {
   remoteJid: varchar("remote_jid",{length:50}).notNull(), url:text("url"),
   checkedAt:timestamp("checked_at").notNull().defaultNow(), expiresAt:timestamp("expires_at").notNull(),
 },table=>[uniqueIndex("contact_photos_account_recipient").on(table.tenantId,table.instanceId,table.remoteJid)]);
+
+export * from "./schema-agent";
+

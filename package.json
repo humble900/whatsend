@@ -3,14 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "node --use-system-ca node_modules/next/dist/bin/next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node --use-system-ca node_modules/next/dist/bin/next start",
     "lint": "eslint",
-    "worker": "tsx src/worker.ts",
+    "worker": "node --use-system-ca --import tsx src/worker.ts",
     "test:messaging": "tsx --test tests/messaging.test.ts",
+    "test:agent": "tsx --test tests/agent-runtime.test.ts tests/agent-voice.test.ts",
+    "test:groups": "tsx --test tests/groups.test.ts",
+    "test:groups:integration": "node --env-file=.env.local --import tsx tests/groups.integration.mjs",
     "test:analytics": "node --env-file=.env.local --import tsx tests/analytics.integration.mjs",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test:agent:integration": "node --env-file=.env.local --import tsx tests/agent.integration.mjs"
   },
   "dependencies": {
     "@clickhouse/client": "^1.24.1",
@@ -27,7 +31,7 @@
     "ioredis": "^6.0.0",
     "libphonenumber-js": "^1.13.6",
     "lucide-react": "^1.54.0",
-    "next": "16.4.0",
+    "next": "16.5.0",
     "papaparse": "^5.7.0",
     "postgres": "^3.4.9",
     "react": "19.3.0",
@@ -44,7 +48,7 @@
     "@types/react-dom": "^19",
     "drizzle-kit": "^0.31.11",
     "eslint": "^9",
-    "eslint-config-next": "16.4.0",
+    "eslint-config-next": "16.5.0",
     "tailwindcss": "^4",
     "typescript": "^5"
   },

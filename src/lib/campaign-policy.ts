@@ -8,4 +8,12 @@ export function nextSendingWindow(windows: SendingWindow[], timeZone: string, no
   for (let minutes = 1; minutes <= 2881; minutes++) { const candidate = new Date(now.getTime() + minutes * 60000); if (isWithinSendingWindow(windows, timeZone, candidate)) return candidate.getTime(); }
   return now.getTime() + 86400000;
 }
-export function campaignPacingMs(mode: string, min: number, max: number) { const lower = mode === "custom" ? min : 15; const upper = mode === "custom" ? max : 45; return Math.round((lower + Math.random() * (upper - lower)) * 1000); }
+export function campaignPacingMs(mode: string, min: number, max: number) {
+  const lower = mode === "custom" ? min : 15;
+  const upper = mode === "custom" ? max : 45;
+  if (lower === upper) {
+    const jitter = lower * (0.85 + Math.random() * 0.3);
+    return Math.max(1000, Math.round(jitter * 1000));
+  }
+  return Math.round((lower + Math.random() * (upper - lower)) * 1000);
+}

@@ -1,4 +1,4 @@
-﻿import type { NextConfig } from "next";
+import type { NextConfig } from "next";
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "https://watisale.com";
 
@@ -36,7 +36,7 @@ const securityHeaders = [
       "media-src 'self' blob: data:",
       "frame-src 'self' blob:",
       `img-src 'self' data: blob: https: ${SITE_URL}`,
-      "connect-src 'self' https://*.supabase.co https://*.supabase.com wss://*.supabase.co https://evolution-api-production-5636.up.railway.app https://graph.facebook.com",
+      "connect-src 'self' https://*.supabase.co https://*.supabase.com wss://*.supabase.co https://evolution-api-production-5636.up.railway.app https://graph.facebook.com https://docs.google.com https://*.googleusercontent.com",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",
@@ -47,6 +47,13 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
+  allowedDevOrigins: ["172.27.224.1"],
+  experimental: {
+    agentUpgrade: "security",
+    instantInsights: {
+      validationLevel: "manual-warning",
+    },
+  },
 
   // ── Security Headers ──────────────────────────────────────────────────────
   async headers() {

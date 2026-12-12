@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { ArrowRight, BarChart3, ChevronDown, FileUp, Layers3, MessageCircle, Send, Users } from "lucide-react";
 import CampaignPreview from "./campaign-preview";
+import AuthReturnBridge from "@/components/AuthReturnBridge";
 import s from "./landing-styles";
 
 export const metadata: Metadata = {
@@ -114,6 +115,7 @@ export default function LandingPage() {
           <div><h2>Send your next offer on WhatsApp.</h2><p>Reach your customer list and manage the replies with Whatsend.</p><Link href="/auth" className={s.primary}>Get started <ArrowRight size={18} /></Link></div>
         </section>
       </main>
+      <AuthReturnBridge />
       <footer className={s.footer}>
         <div><Brand /><p>WhatsApp campaigns for your business.</p></div>
         <nav aria-label="Footer navigation"><a href="#features">Features</a><a href="#faq">FAQs</a><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link></nav>

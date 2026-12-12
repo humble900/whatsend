@@ -38,3 +38,8 @@ test('draft variants retain disabled state and permit empty text drafts',()=>{
 test('CRM columns retain primitive values without exposing server metadata as variables',()=>{
  assert.deepEqual(contactVariables({company:'Analytical', ' price ':42,member:true,_waStatus:'verified',nested:{a:1}}),{company:'Analytical',price:'42',member:'true'});
 });
+test('campaignEditSchema accepts mid-campaign requeueFailed and resumeAfterSave flags',()=>{
+ const parsed=campaignEditSchema.parse({variants:[{id:'A',label:'Variant A',weight:100,spintaxTemplate:'Fixed {{name}}',payload:{type:'text',text:'Fixed {{name}}'}}],requeueFailed:true,resumeAfterSave:true});
+ assert.equal(parsed.requeueFailed,true);
+ assert.equal(parsed.resumeAfterSave,true);
+});

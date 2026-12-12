@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { formatAuthError } from "@/lib/auth-error";
 
 export default function AuthPage() {
   const router = useRouter();
@@ -14,12 +15,27 @@ export default function AuthPage() {
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [canResend, setCanResend] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).has("error")) setError("Sign-in could not be completed. Please try Google again in this browser, or request a fresh email link.");
+  }, []);
+
+  const resendConfirmation = async () => {
+    setLoading(true); setError(""); setNotice("");
+    try {
+      const { error } = await supabase.auth.resend({ type: "signup", email: email.trim(), options: { emailRedirectTo: `${window.location.origin}/auth/callback` } });
+      if (error) throw error;
+      setNotice("If your account needs confirmation, check your inbox and spam folder for a fresh link. Already confirmed? Sign in instead.");
+    } catch (cause) { setError(formatAuthError(cause, "Could not request a confirmation email.")); }
+    finally { setLoading(false); }
+  };
 
   const handleGoogleAuth = async () => {
     setGoogleLoading(true);
-    setError("");
+    setError(""); setNotice("");
     try {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
@@ -29,7 +45,7 @@ export default function AuthPage() {
       });
       if (error) throw error;
     } catch (err: any) {
-      setError(err.message || "Failed to sign in with Google");
+      setError(formatAuthError(err, "Failed to sign in with Google"));
       setGoogleLoading(false);
     }
   };
@@ -37,29 +53,35 @@ export default function AuthPage() {
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
-    setError("");
+    setError(""); setNotice(""); setCanResend(false);
 
     try {
       if (isLogin) {
         const { error } = await supabase.auth.signInWithPassword({
-          email,
+          email: email.trim(),
           password,
         });
         if (error) throw error;
         router.push("/dashboard");
       } else {
-        const { error } = await supabase.auth.signUp({
-          email,
+        const { data, error } = await supabase.auth.signUp({
+          email: email.trim(),
           password,
           options: {
             emailRedirectTo: `${window.location.origin}/auth/callback`,
           },
         });
         if (error) throw error;
-        setError("Check your email for a confirmation link.");
+        if (data.session) { router.replace("/dashboard"); return; }
+        if (data.user?.identities?.length === 0) {
+          setNotice("If you already have an account, sign in with Google or your existing password. Registering again may not send another confirmation email.");
+        } else {
+          setNotice("Check your inbox and spam folder for a confirmation link. You can request a fresh link below if needed.");
+          setCanResend(true);
+        }
       }
     } catch (err: any) {
-      setError(err.message || "Authentication failed");
+      setError(formatAuthError(err, "Authentication failed"));
     } finally {
       setLoading(false);
     }
@@ -153,10 +175,12 @@ export default function AuthPage() {
             </div>
 
             {error && (
-              <p className={`text-sm ${error.includes("Check your email") ? "text-green-700" : "text-red-700"}`}>
+              <p role="alert" className={`text-sm ${error.includes("Check your email") ? "text-green-700" : "text-red-700"}`}>
                 {error}
               </p>
             )}
+            {notice && <p role="status" className="text-sm text-[#146c43]">{notice}</p>}
+            {canResend && <button type="button" className="text-sm text-[#146c43] underline" disabled={loading} onClick={()=>void resendConfirmation()}>Resend confirmation email</button>}
 
             <button
               type="submit"
@@ -172,7 +196,7 @@ export default function AuthPage() {
           <p className="text-center text-sm text-[#58645a] mt-5">
             {isLogin ? "Need an account?" : "Already have an account?"}{" "}
             <button
-              onClick={() => { setIsLogin(!isLogin); setError(""); }}
+              onClick={() => { setIsLogin(!isLogin); setError(""); setNotice(""); setCanResend(false); }}
               className="text-[#146c43] hover:text-[#0a5130] font-medium transition-colors"
             >
               {isLogin ? "Sign up" : "Sign in"}
@@ -184,18 +208,18 @@ export default function AuthPage() {
               <button
                 onClick={(e) => {
                   e.preventDefault();
-                  if (!email) {
+                  if (!email.trim()) {
                     setError("Please enter your email address first.");
                     return;
                   }
                   setLoading(true);
-                  supabase.auth.resetPasswordForEmail(email, {
+                  supabase.auth.resetPasswordForEmail(email.trim(), {
                     redirectTo: `${window.location.origin}/auth/reset-password`,
                   }).then(({ error }) => {
                     setLoading(false);
-                    if (error) setError(error.message);
-                    else setError("Password reset link sent to your email.");
-                  });
+                    if (error) setError(formatAuthError(error, "Could not request a password reset. Please try again."));
+                    else {setError("");setNotice("If this email has an account, check your inbox and spam folder for a password reset link.");}
+                  }).catch((cause)=>{setLoading(false);setError(formatAuthError(cause, "Could not request a password reset. Please try again."));});
                 }}
                 className="text-[#687367] hover:text-[#14251d] transition-colors"
               >

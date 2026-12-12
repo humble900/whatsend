@@ -1,7 +1,8 @@
 "use client";
-const CampaignSetup=dynamic(()=>import("@/components/CampaignSetup"));
-const CampaignOptions=dynamic(()=>import("@/components/CampaignOptions"));
+const CampaignSetup = dynamic(() => import("@/components/CampaignSetup"));
+const CampaignOptions = dynamic(() => import("@/components/CampaignOptions"));
 import { authenticatedFetch } from "@/lib/authenticated-fetch";
+import { matchesPhoneSearch } from "@/lib/phone-search";
 
 import { useState, useEffect, use, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -13,9 +14,10 @@ import {
   Loader2, Plus, X, AlertTriangle, Search,
   Users, ChevronRight, Trash2, MessageSquare, Download,
 } from "lucide-react";
-import type {ImportedContact} from "@/components/AddLeadsModal";
+import type { ImportedContact } from "@/components/AddLeadsModal";
 import dynamic from "next/dynamic";
-const AddLeadsModal=dynamic(()=>import("@/components/AddLeadsModal"));
+const AddLeadsModal = dynamic(() => import("@/components/AddLeadsModal"));
+const CampaignFailoverModal = dynamic(() => import("@/components/CampaignFailoverModal"));
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -27,7 +29,7 @@ interface Lead {
   name?: string;
   waVerified?: "verified" | "unverified" | "invalid";
   leadStatus?: "new" | "replied" | "qualified" | "won" | "lost";
-  messageStatus?: "sent" | "delivered" | "read" | "failed" | "queued" | null;
+  messageStatus?: "sent" | "delivered" | "read" | "failed" | "queued" | "sending" | "uncertain" | "skipped" | "cancelled" | null;
   source?: string;
 }
 
@@ -48,44 +50,49 @@ interface Campaign {
   variantMode: string;
   createdAt: string;
   startedAt?: string;
-  assignedAccounts: { id: string; name: string; phoneNumber: string | null; status: string }[];
-  analytics: { total: number; sent: number; delivered:number; read:number; replied:number; skipped:number; cancelled:number; uncertain:number; processed:number; failed: number; queued: number; progress: number };
+  assignedAccounts: { id: string; name: string; phoneNumber: string | null; status: string; statusReason?: string | null; archivedAt?: string | null }[];
+  failover?: { unavailableQueuedCount: number; unavailableFailedCount: number; missingOutboxCount: number };
+  analytics: { total: number; sent: number; delivered: number; read: number; replied: number; skipped: number; cancelled: number; uncertain: number; processed: number; failed: number; queued: number; progress: number };
 }
 
 // ─── Lead Status Badges ───────────────────────────────────────────────────────
 
 const LEAD_STATUS: Record<string, { label: string; cls: string }> = {
-  new:       { label: "NEW",       cls: "bg-gray-100 text-gray-500 border-gray-200" },
-  replied:   { label: "REPLIED",   cls: "bg-green-50 text-green-600 border-green-200" },
+  new: { label: "NEW", cls: "bg-gray-100 text-gray-500 border-gray-200" },
+  replied: { label: "REPLIED", cls: "bg-green-50 text-green-600 border-green-200" },
   qualified: { label: "QUALIFIED", cls: "bg-purple-50 text-purple-600 border-purple-200" },
-  won:       { label: "WON",       cls: "bg-blue-50 text-blue-600 border-blue-200" },
-  lost:      { label: "LOST",      cls: "bg-red-50 text-red-500 border-red-200" },
+  won: { label: "WON", cls: "bg-blue-50 text-blue-600 border-blue-200" },
+  lost: { label: "LOST", cls: "bg-red-50 text-red-500 border-red-200" },
 };
 
 const MSG_STATUS: Record<string, { label: string; cls: string }> = {
-  sent:      { label: "Sent",      cls: "text-green-600" },
+  sent: { label: "Sent", cls: "text-green-600" },
   delivered: { label: "Delivered", cls: "text-blue-600" },
-  read:      { label: "Read",      cls: "text-blue-700" },
-  failed:    { label: "Failed", cls: "text-red-500" },
-  queued:    { label: "Queued",    cls: "text-amber-600" },
+  read: { label: "Read", cls: "text-blue-700" },
+  failed: { label: "Failed", cls: "text-red-500" },
+  queued: { label: "Queued", cls: "text-amber-600" },
+  sending: { label: "Sending", cls: "text-amber-700" },
+  uncertain: { label: "Uncertain", cls: "text-orange-600" },
+  skipped: { label: "Skipped", cls: "text-gray-500" },
+  cancelled: { label: "Cancelled", cls: "text-gray-400" },
 };
 
 
 
 const TABS: { key: Tab; label: string; icon: any }[] = [
   { key: "analytics", label: "Analytics", icon: BarChart2 },
-  { key: "leads",     label: "Leads",     icon: Send },
+  { key: "leads", label: "Leads", icon: Send },
   { key: "sequences", label: "Sequences", icon: MessageSquare },
-  { key: "schedule",  label: "Schedule",  icon: Calendar },
-  { key: "options",   label: "Options",   icon: Settings2 },
+  { key: "schedule", label: "Schedule", icon: Calendar },
+  { key: "options", label: "Options", icon: Settings2 },
 ];
 
 const STATUS_COLOR: Record<string, string> = {
-  running:   "text-green-700 bg-green-50 border-green-200",
-  paused:    "text-amber-700 bg-amber-50 border-amber-200",
+  running: "text-green-700 bg-green-50 border-green-200",
+  paused: "text-amber-700 bg-amber-50 border-amber-200",
   completed: "text-blue-700 bg-blue-50 border-blue-200",
-  queued:    "text-purple-700 bg-purple-50 border-purple-200",
-  draft:     "text-gray-500 bg-gray-100 border-gray-200",
+  queued: "text-purple-700 bg-purple-50 border-purple-200",
+  draft: "text-gray-500 bg-gray-100 border-gray-200",
 };
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
@@ -101,47 +108,52 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
-  const [setupDirty,setSetupDirty]=useState(false);
-  const changeTab=(next:Tab)=>{if(next===tab)return;if(setupDirty&&!window.confirm("Discard unsaved changes and switch tabs?"))return;setSetupDirty(false);setShowLaunch(false);setTab(next);};
+  const [setupDirty, setSetupDirty] = useState(false);
+  const changeTab = (next: Tab) => { if (next === tab) return; if (setupDirty && !window.confirm("Discard unsaved changes and switch tabs?")) return; setSetupDirty(false); setShowLaunch(false); setTab(next); };
   const [savingName, setSavingName] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
 
   const [leads, setLeads] = useState<Lead[]>([]);
-  const [leadFilter, setLeadFilter] = useState<"all" | "sent" | "replied" | "failed" | "opted_out">("all");
+  const [leadFilter, setLeadFilter] = useState<"all" | "queued" | "sent" | "replied" | "failed" | "opted_out">("all");
+  const [leadNotice, setLeadNotice] = useState<string | null>(null);
   const [leadSearch, setLeadSearch] = useState("");
-  const [leadPage,setLeadPage]=useState(1);
-  useEffect(()=>setLeadPage(1),[leadSearch,leadFilter,id]);
+  const [leadPage, setLeadPage] = useState(1);
+  useEffect(() => setLeadPage(1), [leadSearch, leadFilter, id]);
   const [selectedLeads, setSelectedLeads] = useState<Set<string>>(new Set());
   const [showAddLeads, setShowAddLeads] = useState(false);
+  const [showFailover, setShowFailover] = useState(false);
+  const [failoverNotice, setFailoverNotice] = useState<string | null>(null);
   const [showLaunch, setShowLaunch] = useState(false);
 
-  const fetchVersion=useRef(0);
-  const [loadingLeads,setLoadingLeads]=useState(initialTab==="leads");
+  const fetchVersion = useRef(0);
+  const [loadingLeads, setLoadingLeads] = useState(initialTab === "leads");
   const fetchCampaign = useCallback(async () => {
-    const version=++fetchVersion.current;
-    if(tab==="leads")setLoadingLeads(true);
+    const version = ++fetchVersion.current;
+    if (tab === "leads") setLoadingLeads(true);
     try {
-      const res = await authenticatedFetch(`/api/campaigns/${id}?includeLeads=${tab==="leads"}`, { headers: { } });
+      const res = await authenticatedFetch(`/api/campaigns/${id}?includeLeads=${tab === "leads"}`, { headers: {} });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to load");
-      if(version!==fetchVersion.current)return;
+      if (version !== fetchVersion.current) return;
       setError("");
       setCampaign(data.campaign);
       setLeads(data.leads || []);
       setDraftName(data.campaign.name);
     } catch (e: any) {
-      if(version===fetchVersion.current)setError(e.message); } finally { if(version===fetchVersion.current){setLoading(false);setLoadingLeads(false);}
+      if (version === fetchVersion.current) setError(e.message);
+    } finally {
+      if (version === fetchVersion.current) { setLoading(false); setLoadingLeads(false); }
     }
-  }, [id,tab]);
+  }, [id, tab]);
 
   useEffect(() => { void fetchCampaign(); }, [fetchCampaign]);
-  useEffect(()=>{
-    if(tab!=='analytics'||!campaign||campaign.status==='draft')return;
-    let disposed=false,pending=false;
-    const refresh=async()=>{if(pending||document.hidden)return;pending=true;try{const response=await authenticatedFetch(`/api/campaigns/${id}/analytics`);const data=await response.json();if(response.ok&&!disposed)setCampaign(previous=>previous?{...previous,analytics:data.analytics,status:data.status}:previous);}catch{/* Preserve the latest results while the network recovers. */}finally{pending=false;}};
-    const timer=setInterval(()=>void refresh(),5000);return()=>{disposed=true;clearInterval(timer);};
-  },[id,tab,campaign?.status]);
+  useEffect(() => {
+    if (tab !== 'analytics' || !campaign || campaign.status === 'draft') return;
+    let disposed = false, pending = false;
+    const refresh = async () => { if (pending || document.hidden) return; pending = true; try { const response = await authenticatedFetch(`/api/campaigns/${id}/analytics`); const data = await response.json(); if (response.ok && !disposed) setCampaign(previous => previous ? { ...previous, analytics: data.analytics, status: data.status } : previous); } catch {/* Preserve the latest results while the network recovers. */ } finally { pending = false; } };
+    const timer = setInterval(() => void refresh(), 5000); return () => { disposed = true; clearInterval(timer); };
+  }, [id, tab, campaign?.status]);
 
   const handleStatusChange = async (newStatus: string) => {
     setActionLoading(true);
@@ -168,17 +180,19 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
     } catch { } finally { setSavingName(false); setEditingName(false); }
   };
 
-  const removeLeads = async (ids:string[]) => {
+  const removeLeads = async (ids: string[]) => {
     if (!ids.length) return;
-    try { await authenticatedFetch(`/api/campaigns/${id}/leads`, {method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids})}); setSelectedLeads(new Set()); await fetchCampaign(); }
-    catch(cause){setError(cause instanceof Error?cause.message:"Could not remove recipients.");}
+    setLeadNotice(null); try { await authenticatedFetch(`/api/campaigns/${id}/leads`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }) }); setSelectedLeads(new Set()); await fetchCampaign(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not remove recipients."); }
   };
   const deleteCampaign = async () => {
-    if(!confirm("Delete this campaign and its recipient setup? Conversation history is kept."))return;
-    try {await authenticatedFetch(`/api/campaigns/${id}`,{method:"DELETE"});router.push("/dashboard/campaigns");}catch(cause){setError(cause instanceof Error?cause.message:"Could not delete campaign.");}
+    if (!confirm("Delete this campaign and its recipient setup? Conversation history is kept.")) return;
+    try { await authenticatedFetch(`/api/campaigns/${id}`, { method: "DELETE" }); router.push("/dashboard/campaigns"); } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete campaign."); }
   };
+  const isLeadRemovable = (l: Lead) => campaign?.status === "draft" || (!["sent", "delivered", "read", "sending", "uncertain", "skipped"].includes(l.messageStatus || "") && l.leadStatus !== "lost");
   const filteredLeads = leads.filter(l => {
-    if (leadSearch && !`${l.phone}${l.name || ""}`.toLowerCase().includes(leadSearch.toLowerCase())) return false;
+    if (leadSearch && !matchesPhoneSearch(leadSearch, { phone: l.phone, names: [l.name] })) return false;
+    if (leadFilter === "queued") return ["queued", "sending", "uncertain"].includes(l.messageStatus || "") || !l.messageStatus;
     if (leadFilter === "sent") return ["sent", "delivered", "read"].includes(l.messageStatus || "");
     if (leadFilter === "replied") return l.leadStatus === "replied";
     if (leadFilter === "failed") return l.messageStatus === "failed";
@@ -188,6 +202,7 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
 
   const COUNTS = {
     all: leads.length,
+    queued: leads.filter(l => ["queued", "sending", "uncertain"].includes(l.messageStatus || "") || !l.messageStatus).length,
     sent: leads.filter(l => ["sent", "delivered", "read"].includes(l.messageStatus || "")).length,
     replied: leads.filter(l => l.leadStatus === "replied").length,
     failed: leads.filter(l => l.messageStatus === "failed").length,
@@ -204,7 +219,7 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
     );
   }
 
-  if (error || !campaign) {
+  if (!campaign) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] gap-4 bg-white">
         <AlertTriangle className="w-10 h-10 text-red-400" />
@@ -270,12 +285,19 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
               {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
               Resume
             </button>
+          ) : campaign.status === 'completed' && analytics.failed > 0 ? (
+            <button
+              onClick={() => changeTab("sequences")}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-green-600 text-white text-xs font-semibold hover:bg-green-700 transition-colors"
+            >
+              <Play className="w-3.5 h-3.5" /> Fix &amp; Relaunch Failed
+            </button>
           ) : campaign.status === 'draft' ? (
             <button
               disabled={setupDirty}
               aria-disabled={setupDirty}
-              title={setupDirty?"Save or discard your changes before reviewing launch.":undefined}
-              onClick={() => setShowLaunch(previous=>!previous)}
+              title={setupDirty ? "Save or discard your changes before reviewing launch." : undefined}
+              onClick={() => setShowLaunch(previous => !previous)}
               className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-green-600 text-white text-xs font-semibold hover:bg-green-700 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Play className="w-3.5 h-3.5" fill="currentColor" /> Review &amp; Launch
@@ -291,9 +313,8 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
             <button
               key={key}
               onClick={() => changeTab(key)}
-              className={`relative flex items-center gap-2 px-4 py-3.5 text-sm font-medium whitespace-nowrap transition-colors ${
-                tab === key ? "text-gray-900" : "text-gray-400 hover:text-gray-700"
-              }`}
+              className={`relative flex items-center gap-2 px-4 py-3.5 text-sm font-medium whitespace-nowrap transition-colors ${tab === key ? "text-gray-900" : "text-gray-400 hover:text-gray-700"
+                }`}
             >
               <Icon className="w-4 h-4" />
               {label}
@@ -307,8 +328,54 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
 
       {/* ── Content ─────────────────────────────────────────────────────────── */}
       <div className="flex-1 px-6 py-7 max-w-6xl mx-auto w-full">
+        {error && <p role="alert" className="app-error mb-4">{error}</p>}
+        {failoverNotice && (
+          <div className="mb-4 p-3.5 rounded-xl border border-green-200 bg-green-50 text-green-900 text-xs flex items-center justify-between gap-3">
+            <span>{failoverNotice}</span>
+            <button onClick={() => setFailoverNotice(null)} className="text-green-700 hover:text-green-900 shrink-0"><X className="w-3.5 h-3.5" /></button>
+          </div>
+        )}
+        {(campaign.assignedAccounts?.some(a => a.status !== "connected" || Boolean(a.archivedAt)) || (campaign.failover?.unavailableQueuedCount || 0) > 0 || (campaign.failover?.unavailableFailedCount || 0) > 0 || (campaign.failover?.missingOutboxCount || 0) > 0) && campaign.status !== "draft" && campaign.status !== "cancelled" && (
+          <div className="mb-4 p-4 rounded-xl border border-red-200 bg-red-50 text-red-900 text-sm flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="flex items-start gap-3 flex-1">
+              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div className="space-y-1 flex-1">
+                <p className="font-semibold">
+                  {campaign.assignedAccounts?.some(a => a.status === "banned" || a.status === "restricted")
+                    ? "WhatsApp account ban/restriction detected on this campaign"
+                    : "Sending account needs replacement or campaign has unassigned leads"}
+                </p>
+                <ul className="text-xs space-y-0.5 text-red-800">
+                  {campaign.assignedAccounts.filter(a => a.status !== "connected" || Boolean(a.archivedAt)).map(a => (
+                    <li key={a.id}>
+                      <strong>{a.name}</strong> ({a.archivedAt ? "ARCHIVED" : a.status.toUpperCase()}){a.statusReason ? ` — ${a.statusReason}` : ""}
+                    </li>
+                  ))}
+                  {(campaign.failover?.unavailableQueuedCount || 0) > 0 && (
+                    <li>{campaign.failover!.unavailableQueuedCount} queued recipient(s) are waiting on unavailable accounts.</li>
+                  )}
+                  {(campaign.failover?.unavailableFailedCount || 0) > 0 && (
+                    <li>{campaign.failover!.unavailableFailedCount} failed attempt(s) can be retried on a new healthy number.</li>
+                  )}
+                  {(campaign.failover?.missingOutboxCount || 0) > 0 && (
+                    <li>{campaign.failover!.missingOutboxCount} campaign lead(s) are missing delivery records (likely from a previously deleted number).</li>
+                  )}
+                </ul>
+                <Link href="/dashboard/instances" className="inline-block text-xs font-semibold text-red-700 underline mt-1">Manage Numbers &amp; Check Health</Link>
+              </div>
+            </div>
+            {((campaign.failover?.unavailableQueuedCount || 0) > 0 || (campaign.failover?.unavailableFailedCount || 0) > 0 || (campaign.failover?.missingOutboxCount || 0) > 0) && (
+              <button
+                onClick={() => setShowFailover(true)}
+                className="px-3.5 py-2 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 transition-colors shrink-0 self-start"
+              >
+                Continue with Another Number
+              </button>
+            )}
+          </div>
+        )}
         {showLaunch && campaign.status === "draft" && <CampaignSetup campaign={campaign} mode="launch" onSaved={fetchCampaign} />}
-      <AnimatePresence mode="wait">
+        <AnimatePresence mode="wait">
 
           {/* ═══ ANALYTICS ══════════════════════════════════════════════════ */}
           {tab === "analytics" && (
@@ -334,14 +401,14 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
                 {[
                   { label: "Total Leads", value: analytics.total || campaign.totalContacts, icon: Users, cls: "text-gray-900" },
-                  { label: "Sent",        value: analytics.sent,   icon: Send,       cls: "text-green-600" },
+                  { label: "Sent", value: analytics.sent, icon: Send, cls: "text-green-600" },
                   { label: "Delivered", value: analytics.delivered, icon: CheckCircle2, cls: "text-green-600" },
                   { label: "Read", value: analytics.read, icon: CheckCircle2, cls: "text-green-600" },
                   { label: "Replied", value: analytics.replied, icon: MessageSquare, cls: "text-green-600" },
-                  { label: "Skipped / cancelled", value: analytics.skipped+analytics.cancelled, icon: Clock, cls: "text-gray-500" },
+                  { label: "Skipped / cancelled", value: analytics.skipped + analytics.cancelled, icon: Clock, cls: "text-gray-500" },
                   { label: "Needs review", value: analytics.uncertain, icon: AlertTriangle, cls: "text-amber-600" },
-                  { label: "Failed",      value: analytics.failed, icon: XCircle,    cls: "text-red-500" },
-                  { label: "Queued",      value: analytics.queued, icon: Clock,      cls: "text-amber-600" },
+                  { label: "Failed", value: analytics.failed, icon: XCircle, cls: "text-red-500" },
+                  { label: "Queued", value: analytics.queued, icon: Clock, cls: "text-amber-600" },
                 ].map(({ label, value, icon: Icon, cls }) => (
                   <div key={label} className="p-5 rounded-xl border border-gray-100 bg-white shadow-sm">
                     <div className="flex items-center justify-between mb-3">
@@ -396,9 +463,10 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
                   <div className="flex items-center gap-2">
                     <button className="text-xs px-3 py-1.5 rounded-lg border border-gray-200 text-gray-500 hover:bg-gray-50 transition-colors">Change List</button>
                     <button
-                      onClick={() => { if (confirm("Remove all recipients from this draft?")) void removeLeads(leads.map(lead=>lead.id)); }}
-                      className="text-xs px-3 py-1.5 rounded-lg text-red-500 border border-red-100 hover:bg-red-50 transition-colors"
-                    >Remove</button>
+                      disabled={campaign.status === "cancelled" || !leads.some(isLeadRemovable)}
+                      onClick={() => { const targets = leads.filter(isLeadRemovable).map(lead => lead.id); if (!targets.length) return; const msg = campaign.status === "draft" ? "Remove all recipients from this draft?" : `Remove ${targets.length} unsent recipient(s) from this campaign?`; if (confirm(msg)) void removeLeads(targets); }}
+                      className="text-xs px-3 py-1.5 rounded-lg text-red-500 border border-red-100 hover:bg-red-50 disabled:opacity-40 disabled:pointer-events-none transition-colors"
+                    >{campaign.status === "draft" ? "Remove" : "Remove Unsent"}</button>
                   </div>
                 )}
               </div>
@@ -438,15 +506,14 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
 
                     {/* Filter chips */}
                     <div className="flex items-center gap-1.5 overflow-x-auto">
-                      {(["all", "sent", "replied", "failed", "opted_out"] as const).map(f => (
+                      {(["all", "queued", "sent", "replied", "failed", "opted_out"] as const).map(f => (
                         <button
                           key={f}
                           onClick={() => setLeadFilter(f)}
-                          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
-                            leadFilter === f
-                              ? "bg-green-600 text-white"
-                              : "bg-gray-100 text-gray-500 hover:bg-gray-200"
-                          }`}
+                          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${leadFilter === f
+                            ? "bg-green-600 text-white"
+                            : "bg-gray-100 text-gray-500 hover:bg-gray-200"
+                            }`}
                         >
                           {f === "all" ? "All Leads" : f.charAt(0).toUpperCase() + f.slice(1).replace("_", " ")}
                           <span className={`text-[10px] font-bold px-1 rounded ${leadFilter === f ? "bg-white/20" : "bg-white/60"}`}>
@@ -457,12 +524,21 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
                     </div>
 
                     <button
-                      onClick={() => setShowAddLeads(true)}
-                      className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-green-600 text-white text-xs font-semibold hover:bg-green-700 transition-colors ml-auto shrink-0"
+                      disabled={campaign.status === "cancelled"}
+                      title={campaign.status === "cancelled" ? "Cancelled campaigns cannot be modified" : undefined}
+                      onClick={() => { setLeadNotice(null); setShowAddLeads(true); }}
+                      className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-green-600 text-white text-xs font-semibold hover:bg-green-700 disabled:opacity-40 disabled:pointer-events-none transition-colors ml-auto shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" /> Add Leads
                     </button>
                   </div>
+
+                  {leadNotice && (
+                    <div className="mx-4 mb-3 px-3.5 py-2.5 rounded-lg bg-green-50 border border-green-200 text-xs text-green-800 flex items-center justify-between gap-3">
+                      <span>{leadNotice}</span>
+                      <button onClick={() => setLeadNotice(null)} className="text-green-600 hover:text-green-800 shrink-0"><X className="w-3.5 h-3.5" /></button>
+                    </div>
+                  )}
 
                   {/* Table */}
                   <div className="overflow-x-auto">
@@ -471,8 +547,9 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
                         <tr className="border-b border-gray-100 bg-gray-50">
                           <th className="p-3 w-10">
                             <input type="checkbox"
-                              checked={selectedLeads.size === filteredLeads.length && filteredLeads.length > 0}
-                              onChange={e => setSelectedLeads(e.target.checked ? new Set(filteredLeads.map(l => l.id)) : new Set())}
+                              disabled={campaign.status === "cancelled" || !filteredLeads.some(isLeadRemovable)}
+                              checked={filteredLeads.some(isLeadRemovable) && filteredLeads.filter(isLeadRemovable).every(l => selectedLeads.has(l.id))}
+                              onChange={e => setSelectedLeads(e.target.checked ? new Set(filteredLeads.filter(isLeadRemovable).map(l => l.id)) : new Set())}
                               className="rounded accent-green-600 w-4 h-4 border-gray-300"
                             />
                           </th>
@@ -484,10 +561,10 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-50">
-                        {filteredLeads.slice((leadPage-1)*50,leadPage*50).map((lead, i) => (
+                        {filteredLeads.slice((leadPage - 1) * 50, leadPage * 50).map((lead, i) => (
                           <tr key={lead.id} className={`hover:bg-gray-50/80 transition-colors ${selectedLeads.has(lead.id) ? "bg-green-50/40" : "bg-white"}`}>
                             <td className="p-3">
-                              <input type="checkbox" checked={selectedLeads.has(lead.id)}
+                              <input type="checkbox" checked={selectedLeads.has(lead.id)} disabled={campaign.status === "cancelled" || !isLeadRemovable(lead)} title={!isLeadRemovable(lead) ? "Already processed" : undefined}
                                 onChange={e => {
                                   const next = new Set(selectedLeads);
                                   e.target.checked ? next.add(lead.id) : next.delete(lead.id);
@@ -527,8 +604,10 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
                             </td>
                             <td className="px-3 py-3.5">
                               <button
+                                disabled={campaign.status === "cancelled" || !isLeadRemovable(lead)}
+                                title={campaign.status === "cancelled" ? "Campaign is cancelled" : !isLeadRemovable(lead) ? "Already processed" : "Remove recipient"}
                                 onClick={() => void removeLeads([lead.id])}
-                                className="p-1 rounded hover:bg-red-50 text-gray-300 hover:text-red-500 transition-colors"
+                                className="p-1 rounded hover:bg-red-50 text-gray-300 hover:text-red-500 disabled:opacity-30 disabled:pointer-events-none transition-colors"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -554,7 +633,7 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
 
                   {/* Footer nav */}
                   <div className="p-4 border-t border-gray-100 bg-white flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 text-xs text-gray-500"><span>{filteredLeads.length?Math.min((leadPage-1)*50+1,filteredLeads.length):0}–{Math.min(leadPage*50,filteredLeads.length)} of {filteredLeads.length}</span><button type="button" aria-label="Previous recipients" disabled={leadPage===1} onClick={()=>setLeadPage(page=>page-1)} className="disabled:opacity-40">Previous</button><button type="button" aria-label="Next recipients" disabled={leadPage*50>=filteredLeads.length} onClick={()=>setLeadPage(page=>page+1)} className="disabled:opacity-40">Next</button></div>
+                    <div className="flex items-center gap-3 text-xs text-gray-500"><span>{filteredLeads.length ? Math.min((leadPage - 1) * 50 + 1, filteredLeads.length) : 0}–{Math.min(leadPage * 50, filteredLeads.length)} of {filteredLeads.length}</span><button type="button" aria-label="Previous recipients" disabled={leadPage === 1} onClick={() => setLeadPage(page => page - 1)} className="disabled:opacity-40">Previous</button><button type="button" aria-label="Next recipients" disabled={leadPage * 50 >= filteredLeads.length} onClick={() => setLeadPage(page => page + 1)} className="disabled:opacity-40">Next</button></div>
                     <button
                       onClick={() => changeTab("sequences")}
                       className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-green-600 text-white text-sm font-semibold hover:bg-green-700 transition-colors"
@@ -574,8 +653,25 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
                 <h2 className="text-base font-bold text-gray-900">Message Sequences</h2>
                 <p className="text-sm text-gray-400 mt-0.5">Define message variants for A/B testing.</p>
               </div>
-              {campaign.status === "draft" && <CampaignSetup key={campaign.id} campaign={campaign} mode="message" onSaved={fetchCampaign} onDirtyChange={setSetupDirty} />}
-              {campaign.status !== "draft" && (campaign.variants && campaign.variants.length > 0 ? (
+              {campaign.status === "running" && (
+                <div className="p-4 rounded-xl border border-amber-200 bg-amber-50 flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm text-amber-950">
+                    Pause this campaign to edit message sequences for unsent recipients.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleStatusChange("paused")}
+                    disabled={actionLoading}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 text-white text-xs font-semibold hover:bg-amber-600 transition-colors disabled:opacity-50"
+                  >
+                    {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Pause className="w-3.5 h-3.5" />}
+                    Pause to edit
+                  </button>
+                </div>
+              )}
+              {(campaign.status === "draft" || campaign.status === "paused" || (campaign.status === "completed" && analytics.failed > 0)) ? (
+                <CampaignSetup key={`${campaign.id}-${campaign.status}-${analytics.queued}-${analytics.failed}`} campaign={campaign} mode="message" onSaved={fetchCampaign} onDirtyChange={setSetupDirty} />
+              ) : (campaign.variants && campaign.variants.length > 0 ? (
                 <div className="space-y-3">
                   {campaign.variants.map((v: any, i: number) => (
                     <div key={v.id || i} className="p-5 rounded-xl border border-gray-100 bg-white shadow-sm space-y-2">
@@ -600,12 +696,12 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
           {/* ═══ SCHEDULE ═══════════════════════════════════════════════════ */}
           {tab === "schedule" && (
             <motion.div key="schedule" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="space-y-5">
-              {campaign.status === "draft" && <CampaignSetup key={campaign.id} campaign={campaign} mode="schedule" onSaved={fetchCampaign} onDirtyChange={setSetupDirty} />}
+              {campaign.status !== "cancelled" && <CampaignSetup key={`${campaign.id}-${campaign.status}-${campaign.timezone}-${campaign.customDelayMin}-${campaign.customDelayMax}-${JSON.stringify(campaign.sendingWindows)}`} campaign={campaign} mode="schedule" onSaved={fetchCampaign} onDirtyChange={setSetupDirty} />}
               <div>
                 <h2 className="text-base font-bold text-gray-900">Schedule</h2>
                 <p className="text-sm text-gray-400 mt-0.5">Configure when and how fast messages are sent.</p>
               </div>
-              {campaign.status !== "draft" && <div className="grid sm:grid-cols-2 gap-4">
+              {campaign.status === "cancelled" && <div className="grid sm:grid-cols-2 gap-4">
                 <div className="p-5 rounded-xl border border-gray-100 bg-white shadow-sm space-y-3">
                   <p className="font-semibold text-sm text-gray-800">Sending Windows</p>
                   <p className="text-xs text-gray-500">Time zone: {campaign.timezone}</p>
@@ -642,7 +738,7 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
 
                 <p className="text-sm text-gray-400 mt-0.5">Choose sending accounts, set limits, and manage replies.</p>
               </div>
-              <CampaignOptions key={campaign.id} campaign={campaign} onSaved={fetchCampaign} onEditMessages={()=>changeTab("sequences")} onDirtyChange={setSetupDirty}/>
+              <CampaignOptions key={campaign.id} campaign={campaign} onSaved={fetchCampaign} onEditMessages={() => changeTab("sequences")} onDirtyChange={setSetupDirty} />
               <div className="p-5 rounded-xl border border-red-100 bg-red-50/50 space-y-4">
                 <p className="font-semibold text-sm text-red-600">Danger Zone</p>
                 <div className="flex items-center justify-between">
@@ -661,14 +757,39 @@ export default function CampaignDetailPage({ params }: { params: Promise<{ id: s
         </AnimatePresence>
       </div>
 
-      {error && <p role="alert" className="app-error">{error}</p>}
+
+      {showFailover && (
+        <CampaignFailoverModal
+          campaignId={campaign.id}
+          campaignStatus={campaign.status}
+          unavailableQueuedCount={campaign.failover?.unavailableQueuedCount || 0}
+          unavailableFailedCount={campaign.failover?.unavailableFailedCount || 0}
+          missingOutboxCount={campaign.failover?.missingOutboxCount || 0}
+          onClose={() => setShowFailover(false)}
+          onReassigned={async (notice) => {
+            setFailoverNotice(notice);
+            await fetchCampaign();
+          }}
+        />
+      )}
+
       {/* ── Add Leads Modal ─────────────────────────────────────────────────── */}
       <AnimatePresence>
         {showAddLeads && (
           <AddLeadsModal
             mode="leads"
             onClose={() => setShowAddLeads(false)}
-            onAdd={async (contacts) => { await authenticatedFetch(`/api/campaigns/${id}/leads`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({contacts})}); await fetchCampaign(); }}
+            onAdd={async (contacts) => {
+              const res = await authenticatedFetch(`/api/campaigns/${id}/leads`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contacts }) });
+              const data = (await res.json().catch(() => ({}))) as { addedCount?: number; skippedDuplicates?: number; status?: string };
+              const added = data?.addedCount ?? contacts.length;
+              const skipped = data?.skippedDuplicates ?? 0;
+              const parts = [`Queued ${added} new recipient${added === 1 ? "" : "s"}.`];
+              if (skipped > 0) parts.push(`Skipped ${skipped} duplicate${skipped === 1 ? "" : "s"}.`);
+              if (data?.status === "paused") parts.push("Click Resume when ready to send.");
+              setLeadNotice(parts.join(" "));
+              await fetchCampaign();
+            }}
           />
         )}
       </AnimatePresence>

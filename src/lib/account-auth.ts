@@ -7,11 +7,21 @@ export class AccountError extends Error {
   constructor(message: string, public status: number) { super(message); }
 }
 
+function isTransientAuthError(error: { status?: number } | null | undefined) {
+  return Boolean(error && (!error.status || error.status >= 500));
+}
+
+async function withAuthRetry<T extends { error: { status?: number } | null }>(operation: () => Promise<T>): Promise<T> {
+  const first = await operation();
+  if (!isTransientAuthError(first.error)) return first;
+  return operation();
+}
+
 export async function getAuthenticatedAccount(authHeader: string | null) {
   const match = authHeader?.match(/^Bearer\s+(\S+)$/i);
   if (!match || match[1] === "mock-token") throw new AccountError("Please sign in to continue.", 401);
-  const { data: { user }, error } = await getServiceSupabase().auth.getUser(match[1]);
-  if (error && (!error.status || error.status >= 500)) throw new AccountError("The sign-in service is temporarily unavailable. Please try again.", 503);
+  const { data: { user }, error } = await withAuthRetry(() => getServiceSupabase().auth.getUser(match[1]));
+  if (isTransientAuthError(error)) throw new AccountError("The sign-in service is temporarily unavailable. Please try again.", 503);
   if (error || !user || !user.email) throw new AccountError("Your session has expired. Please sign in again.", 401);
 
   let membership = await db.query.users.findFirst({ where: eq(users.id, user.id) });
@@ -42,8 +52,8 @@ export async function requireAuthAndTenant(authHeader: string | null) {
   if (!match || match[1] === "mock-token") throw new AccountError("Please sign in to continue.",401);
   // Supabase verifies the signature and expiration with cached signing keys.
   // Authorization still comes from the database, never from JWT role metadata.
-  const {data,error} = await getServiceSupabase().auth.getClaims(match[1]);
-  if(error && (!error.status || error.status >= 500)) throw new AccountError("The sign-in service is temporarily unavailable. Please try again.",503);
+  const {data,error} = await withAuthRetry(() => getServiceSupabase().auth.getClaims(match[1]));
+  if(isTransientAuthError(error)) throw new AccountError("The sign-in service is temporarily unavailable. Please try again.",503);
   const userId = data?.claims?.sub;
   if(error || typeof userId !== "string") throw new AccountError("Your session has expired. Please sign in again.",401);
   let membership = await db.query.users.findFirst({where:eq(users.id,userId)});
