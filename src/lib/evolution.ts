@@ -99,12 +99,40 @@ export async function markEvolutionMessageAsRead(id: string, phone: string, mess
   await evolutionApi(inst.evolutionServerUrl, `/chat/markMessageAsRead/${encodeURIComponent(id)}`, "POST", { readMessages: [{ remoteJid: `${phoneSchema.parse(phone)}@s.whatsapp.net`, id: messageId, fromMe: false }] });
   return true;
 }
+export function partitionVerifiablePhones(phones: string[]) {
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of phones) {
+    const parsed = phoneSchema.safeParse(raw);
+    if (parsed.success) {
+      if (!seen.has(parsed.data)) {
+        seen.add(parsed.data);
+        valid.push(parsed.data);
+      }
+    } else {
+      const cleaned = raw.replace(/@s\.whatsapp\.net$/, "").replace(/[^0-9]/g, "");
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        invalid.push(cleaned);
+      }
+    }
+  }
+  return { valid, invalid };
+}
+
 export async function checkWhatsAppNumbers(id: string, phones: string[]) {
+  const { valid, invalid } = partitionVerifiablePhones(phones);
+  const results = new Map<string, { exists: boolean; jid?: string }>();
+  for (const bad of invalid) {
+    results.set(bad, { exists: false });
+  }
+  if (!valid.length) return results;
+
   const inst = await getEvolutionInstance(id);
   if (inst.status !== "connected") throw new EvolutionError("Connect your WhatsApp number before verifying contacts.", 409);
-  const results = new Map<string, { exists: boolean; jid?: string }>();
-  for (let offset = 0; offset < phones.length; offset += 50) {
-    const numbers = phones.slice(offset, offset + 50).map(phone => phoneSchema.parse(phone));
+  for (let offset = 0; offset < valid.length; offset += 50) {
+    const numbers = valid.slice(offset, offset + 50);
     const data = await evolutionApi(inst.evolutionServerUrl, `/chat/whatsappNumbers/${encodeURIComponent(id)}`, "POST", { numbers });
     if (!Array.isArray(data)) throw new EvolutionError("Provider returned invalid verification results.");
     for (const item of data) results.set(item.number, { exists: item.exists === true, jid: item.jid });

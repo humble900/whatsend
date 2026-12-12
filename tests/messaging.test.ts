@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { outboundPayloadSchema, evolutionMessageRequest, phoneSchema, advanceReceipt, isOptOut } from "../src/lib/messaging-contracts";
+import { partitionVerifiablePhones } from "../src/lib/evolution";
 import { isWithinSendingWindow, nextSendingWindow } from "../src/lib/campaign-policy";
 import { eventItems, phoneJid, receiptStatus } from "../src/lib/evolution-events";
 import { evolutionRequest } from "../src/lib/evolution-request";
@@ -51,4 +52,16 @@ test("HTTP adapter sends the exact payload and preserves provider status",async(
 test("transport deadline aborts an unresponsive request",async()=>{
  const server=createServer((_req,_res)=>{});await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
  try {const port=(server.address() as any).port;await assert.rejects(evolutionRequest(`http://127.0.0.1:${port}/fixture`,{method:"GET"},25));}finally{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));}
+});
+
+test("partitionVerifiablePhones isolates system/invalid JIDs like 0@s.whatsapp.net from E164 batches", () => {
+  const { valid, invalid } = partitionVerifiablePhones([
+    "0",
+    "0@s.whatsapp.net",
+    "+1 (415) 555-1234",
+    "2349064745087@s.whatsapp.net",
+    "1234567890123456",
+  ]);
+  assert.deepEqual(valid, ["14155551234", "2349064745087"]);
+  assert.deepEqual(invalid, ["0", "1234567890123456"]);
 });

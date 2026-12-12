@@ -301,6 +301,7 @@ export default function ContactsPage() {
           }
           return c;
         }));
+        setContactCounts(prev => ({ ...prev, unverified: Math.max(0, prev.unverified - data.total) }));
       }
     } catch (e) { setLoadError(e instanceof Error?e.message:'Could not verify contacts.'); }
     finally { setVerifying(false); }

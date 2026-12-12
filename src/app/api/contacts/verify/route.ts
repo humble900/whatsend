@@ -4,7 +4,8 @@ import { requireAuthAndTenant } from "@/lib/auth";
 import { db } from "@/db";
 import { whatsappInstances, contacts } from "@/db/schema";
 import { eq, and, inArray,sql } from "drizzle-orm";
-import { checkWhatsAppNumbers } from "@/lib/evolution";
+import { checkWhatsAppNumbers, EvolutionError } from "@/lib/evolution";
+import { z } from "zod";
 
 /**
  * POST /api/contacts/verify
@@ -64,6 +65,12 @@ export async function POST(req: Request) {
     const authFailure = authenticationError(error);
     if (authFailure) return authFailure;
     console.error("WA Verify error:", error);
+    if (error instanceof z.ZodError) {
+      return NextResponse.json({ error: error.issues[0]?.message || "Invalid phone numbers." }, { status: 400 });
+    }
+    if (error instanceof EvolutionError) {
+      return NextResponse.json({ error: error.message }, { status: error.upstreamStatus });
+    }
     return NextResponse.json({ error: error.message || "Verification failed" }, { status: 500 });
   }
 }
